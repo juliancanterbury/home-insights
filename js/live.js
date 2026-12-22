@@ -195,44 +195,86 @@
     );
   }
 
+  // Newest Home Assistant lastUpdated across the live sensors, or null.
+  function newestReading(data) {
+    let newest = null;
+    Object.values(data || {}).forEach(item => {
+      const t = Date.parse(item?.lastUpdated);
+      if (Number.isFinite(t) && (newest === null || t > newest)) newest = t;
+    });
+    return newest;
+  }
+
+  async function fetchDirect() {
+    const response = await fetch(cfg.liveApi, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const json = await response.json();
+    if (!json.ok) throw new Error(json.error || 'Backend error');
+    return json;
+  }
+
+  const SHARED_DAY_EVERY_MS = 60000;
+  const STALE_AFTER_MS = 10 * 60000;
+  let sharedInFlight = false;
+  let lastSharedAt = 0;
+
+  // Daily totals still come from the shared recorder; refresh them on a slower cadence.
+  async function refreshSharedDay(force = false) {
+    if (!cfg.sharedApi || sharedInFlight) return null;
+    if (!force && Date.now() - lastSharedAt < SHARED_DAY_EVERY_MS) return null;
+    sharedInFlight = true;
+    lastSharedAt = Date.now();
+    try {
+      const json = await window.HomeInsightsApi.request(cfg.sharedApi);
+      if (!json.ok) throw new Error(json.error || 'Backend error');
+      if (json.today) renderSharedDay(json.today);
+      return json;
+    } catch (error) {
+      console.warn('Home Insights shared day:', error);
+      return null;
+    } finally {
+      sharedInFlight = false;
+    }
+  }
+
   async function poll() {
     if (pollInFlight) return;
 
     pollInFlight = true;
 
     try {
-      const endpoint = cfg.sharedApi || cfg.liveApi;
-
-      const json = cfg.sharedApi
-        ? await window.HomeInsightsApi.request(endpoint)
-        : await fetch(endpoint, {
-            cache: 'no-store'
-          }).then(response => {
-            if (!response.ok) {
-              throw new Error(`HTTP ${response.status}`);
-            }
-
-            return response.json();
-          });
-
-      if (!json.ok) {
-        throw new Error(json.error || 'Backend error');
+      let direct = null;
+      if (cfg.liveApi) {
+        try {
+          direct = await fetchDirect();
+        } catch (error) {
+          console.warn('Home Insights direct live:', error);
+        }
       }
+
+      if (direct) {
+        const readingTime = newestReading(direct.data);
+        renderLive(direct.data || {}, readingTime || direct.serverTime);
+
+        if (readingTime && Date.now() - readingTime > STALE_AFTER_MS) {
+          liveError('sensors have not reported since ' +
+            new Date(readingTime).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' }));
+        } else {
+          setText('electricityLiveStatus', 'Home Assistant connected');
+        }
+
+        refreshSharedDay();
+        return;
+      }
+
+      // Direct source unavailable: fall back to the shared backend snapshot.
+      const json = await refreshSharedDay(true);
+      if (!json) throw new Error('No live source reachable');
 
       renderLive(json.data || {}, json.serverTime);
-
-      if (json.today) {
-        renderSharedDay(json.today);
-      }
-
-      setText(
-        'electricityLiveStatus',
-        json.shared
-          ? 'Shared backend connected'
-          : 'Live source connected'
-      );
+      setText('electricityLiveStatus', 'Shared backend connected');
     } catch (error) {
-      console.warn('Home Insights shared energy:', error);
+      console.warn('Home Insights live energy:', error);
       liveError(error.message || 'Connection failed');
     } finally {
       pollInFlight = false;
