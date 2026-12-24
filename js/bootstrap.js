@@ -7,6 +7,7 @@
   run('Costs', () => window.HomeInsightsCosts.start());
   run('Gas V2', () => window.HomeInsightsGasV2.start());
   run('Water V2', () => window.HomeInsightsWaterV2.start());
+  run('Water meter', () => window.HomeInsightsWaterMeter?.start());
   run('Live energy', () => window.HomeInsightsLive.start());
   run('Electricity date', () => window.HomeInsightsElectricityDate.start());
   run('Weather', () => window.HomeInsightsWeather.start());
