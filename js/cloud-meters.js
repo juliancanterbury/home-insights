@@ -11,7 +11,9 @@
     try{
       const json=await HomeInsightsApi.meterRequest('meterReadings');
       if(!json?.ok)throw new Error(json?.error||'Cloud meter service unavailable');
-      remote=json.readings||json.meterReadings||json.rows||[];
+      // A backend without the meter routes answers with the live snapshot instead; treat that as unavailable.
+      remote=json.readings||json.meterReadings||json.rows;
+      if(!Array.isArray(remote))throw new Error('Backend has no meter readings route');
       let combined=merge(remote,local());
       if(!combined.some(r=>r.kind==='gas'))combined=merge(combined,[
         {id:'gas-bill-2026-05-28',kind:'gas',date:'2026-05-28T12:00:00.000Z',value:4453,source:'verified-bill'},
@@ -25,7 +27,7 @@
     if(!ready)return;
     const rows=local(), remoteIds=new Set(remote.map(identity));
     const pending=rows.filter(r=>!remoteIds.has(identity(r)));
-    for(const row of pending){try{const json=await HomeInsightsApi.meterRequest('saveMeterReading',row);if(!json?.ok)throw new Error(json?.error||'Save failed');remote=merge(remote,[json.reading||row])}catch(error){console.warn('Meter reading remains cached:',error);document.body.dataset.meterSync='offline';return}}
+    for(const row of pending){try{const json=await HomeInsightsApi.meterRequest('saveMeterReading',row);if(!json?.ok||!json.reading)throw new Error(json?.error||'Save not confirmed by backend');remote=merge(remote,[json.reading])}catch(error){console.warn('Meter reading remains cached:',error);document.body.dataset.meterSync='offline';return}}
     document.body.dataset.meterSync='cloud';const status=document.getElementById('meterSyncStatus');if(status)status.textContent='Saved to the shared Meter Readings sheet · offline cache enabled.';
   }
   addEventListener('homeinsights:meters-changed',e=>{if(!e.detail?.fromCloud)sync()});
