@@ -6,6 +6,31 @@
   const litres = v => `${Math.round(v).toLocaleString('en-AU')} L`;
   const dayLabel = date => new Date(`${date}T12:00:00`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
   const REFRESH_MS = 30 * 60000;
+  const money = v => new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' }).format(v);
+  const dayKey = d => window.HomeInsights?.dayKey ? window.HomeInsights.dayKey(d) : new Date(d).toISOString().slice(0, 10);
+  const median = values => { const s = values.slice().sort((a, b) => a - b), m = Math.floor(s.length / 2); return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
+
+  /** Fixed daily charges plus usage for the given litres, from the tariff in data.js. */
+  function costFor(litresUsed) {
+    const tariff = window.HomeInsights?.cfg?.water;
+    if (!tariff || !Number.isFinite(+litresUsed)) return null;
+    return tariff.fixedPerDay + litresUsed / 1000 * tariff.usagePerKl;
+  }
+
+  /**
+   * Metered water cost for a date. Today is never complete (readings arrive the next morning),
+   * so today uses the latest metered day.
+   */
+  function costForDate(date) {
+    const days = window.HomeInsightsWaterDaily?.days || [];
+    const today = dayKey(new Date());
+    const day = date === today ? days.filter(d => d.date < today).at(-1) : days.find(d => d.date === date);
+    if (!day) return null;
+    const cost = costFor(day.litres);
+    if (cost === null) return null;
+    const yesterday = dayKey(new Date(Date.now() - 86400000));
+    return { date: day.date, litres: day.litres, cost, label: day.date === yesterday ? 'yesterday' : new Date(`${day.date}T12:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) };
+  }
 
   function renderChart(days) {
     const box = $('waterDigitalChart'); if (!box) return;
@@ -41,16 +66,24 @@
     section.hidden = false;
     const last = days.at(-1) || (latest ? { date: latest.date, litres: +latest.litres } : null);
     setText('waterLatestUsage', last ? litres(last.litres) : '—');
-    setText('waterDigitalDate', last ? dayLabel(last.date) : '—');
-    const week = days.slice(-7);
-    setText('waterDigitalAvg', week.length ? `${litres(week.reduce((s, d) => s + d.litres, 0) / week.length)}/day` : '—');
-    setText('waterDigitalAvgNote', week.length ? `${week.length} day${week.length === 1 ? '' : 's'} recorded` : 'Builds up from the first day');
+    const lastCost = last ? costFor(last.litres) : null;
+    setText('waterDigitalDate', last ? `${dayLabel(last.date)}${lastCost === null ? '' : ` · ${money(lastCost)}`}` : '—');
+    // Typical day: the median ignores one-off spikes such as a tap left running.
+    const month = days.slice(-30).map(d => d.litres), typical = median(month);
+    const average = month.length ? month.reduce((s, v) => s + v, 0) / month.length : null;
+    const typicalCost = typical === null ? null : costFor(typical);
+    setText('waterDigitalAvg', typical === null ? '—' : `${litres(typical)}/day`);
+    setText('waterDigitalAvgNote', typical === null ? 'Builds up from the first day' : `median of ${month.length} day${month.length === 1 ? '' : 's'}${typicalCost === null ? '' : ` · ${money(typicalCost)}/day`} · average ${litres(average)}`);
     const hour = latest && Number.isFinite(+latest.hourlyLitres) && latest.hourlyLitres !== null ? +latest.hourlyLitres : null;
     setText('waterDigitalHour', hour === null ? '—' : litres(hour));
     const reading = latest?.lastReading ? new Date(latest.lastReading) : null;
     setText('waterDigitalReading', reading && !isNaN(reading) ? `meter reported ${reading.toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : 'latest reported hour');
     setText('waterDigitalNote', `${days.length} day${days.length === 1 ? '' : 's'} recorded since the digital meter was connected. Readings arrive the following morning.`);
     renderChart(days);
+    // Refresh the household cost cards now that metered water is known.
+    const picked = document.getElementById('costDate')?.value, today = dayKey(new Date());
+    window.HomeInsightsCosts?.renderServices(picked || today, !picked || picked === today);
+    if (picked && picked !== today) window.HomeInsightsCosts?.renderServices(today, true);
   }
 
   async function load() {
@@ -68,6 +101,8 @@
 
   window.HomeInsightsWaterMeter = {
     start() { load(); window.setInterval(load, REFRESH_MS); },
-    load
+    load,
+    costFor,
+    costForDate
   };
 })();

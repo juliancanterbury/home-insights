@@ -21,11 +21,14 @@
 
   function renderServices(date, includeHome = false) {
     const existing=id=>{const text=$(id)?.textContent||'';if(!/\d/.test(text))return null;const value=Number(text.replace(/[^0-9.-]/g,''));return Number.isFinite(value)?value:null;};
-    const row = recordFor(date), cost = electricityCost(date, row), electric = cost.value, gas = Number.isFinite(+row?.gasTotal) ? +row.gasTotal : existing('costGas'), water = Number.isFinite(+row?.waterTotal) ? +row.waterTotal : existing('costWater');
+    const row = recordFor(date), cost = electricityCost(date, row), electric = cost.value, gas = Number.isFinite(+row?.gasTotal) ? +row.gasTotal : existing('costGas'), metered = window.HomeInsightsWaterMeter?.costForDate(date), water = metered ? metered.cost : Number.isFinite(+row?.waterTotal) ? +row.waterTotal : existing('costWater');
     const known = [electric, gas, water].filter(value => value !== null && value !== undefined && value !== '' && Number.isFinite(+value));
     const total = known.length ? known.reduce((sum, value) => sum + +value, 0) : null;
     setText('costElectricity', money(electric)); setText('costGas', money(gas)); setText('costWater', money(water));
     setText('costTotal', money(total));
+    const waterNote = metered ? (metered.date === date ? 'metered' : metered.label + ' · metered') : 'daily average';
+    const homeWaterNote = document.querySelector('#homeWaterCost + em'); if (homeWaterNote) homeWaterNote.textContent = waterNote;
+    setText('costWaterCaption', metered ? `${Math.round(metered.litres)} L ${metered.label === 'yesterday' ? 'yesterday' : 'on ' + metered.label} · metered` : row?.waterSource || 'Latest bill daily average');
     const note = document.querySelector('#homeElectricityCost + em');
     if (note) note.textContent = cost.estimate ? 'supply only · recorder offline' : 'running cost';
     if (includeHome) { setText('homeElectricityCost', money(electric)); setText('homeGasCost', money(gas)); setText('homeWaterCost', money(water)); setText('homeTotalCost', money(total)); }
