@@ -17,5 +17,14 @@
     if (index >= 0) daily[index] = { ...daily[index], ...row }; else daily.push(row);
   };
   const recordFor = date => daily.find(row => String(row.date) === String(date));
-  window.HomeInsights = { cfg, daily, $, money, number, kw, dayKey, upsertDaily, recordFor };
+  // The shared recorder returns an all-zero row with no source when it logged nothing for a day.
+  const energyKeys = ['solarKwh','loadKwh','importKwh','exportKwh','batteryChargeKwh','batteryDischargeKwh','solarHouse','solarBattery','solarGrid','gridHouse','gridBattery','batteryHouse','electricitySupply','electricityTotal'];
+  const isEmptyRecord = row => !row || (!row.source && !row.updatedAt && energyKeys.every(k => !Number(row[k])));
+  // Electricity cost for a day. When today's record is empty, fall back to the daily supply charge as an estimate.
+  const electricityCost = (date, row = recordFor(date)) => {
+    if (!isEmptyRecord(row)) return { value: row.electricityTotal, estimate: false };
+    if (String(date) === dayKey() && Number.isFinite(+cfg.dailySupplyCharge)) return { value: +cfg.dailySupplyCharge, estimate: true };
+    return { value: null, estimate: false };
+  };
+  window.HomeInsights = { cfg, daily, $, money, number, kw, dayKey, upsertDaily, recordFor, isEmptyRecord, electricityCost };
 })();

@@ -21,7 +21,7 @@
     const status=document.getElementById('sankeyStatus');
     if(status){const label=f.date?new Date(f.date+'T12:00:00').toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric'}):'Selected day';status.textContent=`${label}${f.dataQuality?' · '+f.dataQuality:''}${f.source?' · '+f.source:''}`;}
     const total=f.solarHouse+f.solarBattery+f.solarGrid+f.gridHouse+f.gridBattery+f.batteryHouse;
-    if(total<.002){el.innerHTML='<div class="sankey-empty"><div><strong>No flow record for this day</strong>Choose another date, or finish the Sigenergy history import in the shared backend.</div></div>';return}
+    if(total<.002){el.innerHTML='<div class="sankey-empty"><div><strong>No flow record for this day</strong>The shared recorder has not logged this day. If it should have, check the recorder trigger in the Apps Script project.</div></div>';return}
     const W=980,H=410,nodeW=164,lx=26,rx=W-nodeW-26;
     const sourceTotals={solar:f.solarHouse+f.solarBattery+f.solarGrid,grid:f.gridHouse+f.gridBattery,battery:f.batteryHouse};
     const destTotals={battery:f.solarBattery+f.gridBattery,house:f.solarHouse+f.gridHouse+f.batteryHouse,grid:f.solarGrid};

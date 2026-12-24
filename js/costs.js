@@ -1,12 +1,13 @@
 (() => {
   'use strict';
-  const { cfg, $, money, dayKey, recordFor, upsertDaily } = window.HomeInsights;
+  const { cfg, $, money, dayKey, recordFor, upsertDaily, isEmptyRecord, electricityCost } = window.HomeInsights;
   const setText = (id, value) => { const node = $(id); if (node) node.textContent = value; };
 
   function renderElectricity(date) {
-    const row = recordFor(date);
-    setText('electricityTotal', money(row?.electricityTotal));
-    setText('electricityDetailTotal', money(row?.electricityTotal));
+    const found = recordFor(date), cost = electricityCost(date, found);
+    const row = isEmptyRecord(found) ? (cost.estimate ? { electricitySupply: cost.value } : {}) : found;
+    setText('electricityTotal', money(cost.value));
+    setText('electricityDetailTotal', money(cost.value));
     setText('supplyCost', money(row?.electricitySupply));
     setText('paidEnergyCost', money(row?.paidEnergyCost));
     setText('freeEnergyUsed', Number.isFinite(+row?.freeImportKwh) ? `${(+row.freeImportKwh).toFixed(2)} kWh` : '— kWh');
@@ -20,11 +21,13 @@
 
   function renderServices(date, includeHome = false) {
     const existing=id=>{const text=$(id)?.textContent||'';if(!/\d/.test(text))return null;const value=Number(text.replace(/[^0-9.-]/g,''));return Number.isFinite(value)?value:null;};
-    const row = recordFor(date), electric = row?.electricityTotal, gas = Number.isFinite(+row?.gasTotal) ? +row.gasTotal : existing('costGas'), water = Number.isFinite(+row?.waterTotal) ? +row.waterTotal : existing('costWater');
+    const row = recordFor(date), cost = electricityCost(date, row), electric = cost.value, gas = Number.isFinite(+row?.gasTotal) ? +row.gasTotal : existing('costGas'), water = Number.isFinite(+row?.waterTotal) ? +row.waterTotal : existing('costWater');
     const known = [electric, gas, water].filter(value => value !== null && value !== undefined && value !== '' && Number.isFinite(+value));
     const total = known.length ? known.reduce((sum, value) => sum + +value, 0) : null;
     setText('costElectricity', money(electric)); setText('costGas', money(gas)); setText('costWater', money(water));
     setText('costTotal', money(total));
+    const note = document.querySelector('#homeElectricityCost + em');
+    if (note) note.textContent = cost.estimate ? 'supply only · recorder offline' : 'running cost';
     if (includeHome) { setText('homeElectricityCost', money(electric)); setText('homeGasCost', money(gas)); setText('homeWaterCost', money(water)); setText('homeTotalCost', money(total)); }
   }
 
