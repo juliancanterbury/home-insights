@@ -52,32 +52,102 @@
     renderServices(date, includeHome);
   }
 
+  const MONTHS = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+  const ALL = ['electricity','gas','water'], LABELS = { electricity: 'Electricity', gas: 'Gas', water: 'Water' };
+  const keyOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const shift = (key, days) => { const d = new Date(`${key}T12:00:00`); d.setDate(d.getDate() + days); return keyOf(d); };
+  const pretty = key => new Date(`${key}T12:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+  const span = (start, end, label) => ({ start, end, label });
+
+  /**
+   * Work out the period a question asks about. Relative periods ("last 7 days", "this month")
+   * end yesterday, the last complete day: today has no metered water and a partial electricity day.
+   */
   function parseQuestion(question) {
-    const q=question.toLowerCase(), services=['electricity','gas','water'].filter(service=>q.includes(service));
-    const monthMatch=q.match(/(?:for|in|during)?\s*(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})/i);
-    if(monthMatch){const months=['january','february','march','april','may','june','july','august','september','october','november','december'],month=months.indexOf(monthMatch[1].toLowerCase())+1;return{start:`${monthMatch[2]}-${String(month).padStart(2,'0')}-01`,end:`${monthMatch[2]}-${String(month).padStart(2,'0')}-${new Date(+monthMatch[2],month,0).getDate()}`,services:services.length?services:['electricity','gas','water'],label:`${monthMatch[1]} ${monthMatch[2]}`}}
-    if(q.includes('this time last year')){const d=new Date();d.setFullYear(d.getFullYear()-1);const date=d.toISOString().slice(0,10);return{date,services:services.length?services:['electricity','gas','water']}}
-    const match = question.match(/(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})/i);
-    if (!match) return { error: 'Please include a date, for example “7 April 2026”.' };
-    const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
-    const date = `${match[3]}-${String(months.indexOf(match[2].toLowerCase()) + 1).padStart(2,'0')}-${String(match[1]).padStart(2,'0')}`;
-    return { date, services: services.length ? services : ['electricity','gas','water'] };
+    const q = question.toLowerCase(), found = ALL.filter(service => q.includes(service)), services = found.length ? found : ALL;
+    const today = dayKey(), yesterday = shift(today, -1), now = new Date(`${today}T12:00:00`);
+    const withServices = period => ({ ...period, services });
+
+    if (/\btoday\b/.test(q)) return withServices({ date: today, label: 'Today (so far)' });
+    if (/\byesterday\b/.test(q)) return withServices({ date: yesterday, label: `Yesterday · ${pretty(yesterday)}` });
+
+    const count = q.match(/\b(?:last|past|previous)\s+(\d{1,3})\s+(day|week|fortnight|month)s?\b/);
+    if (count) {
+      const n = +count[1], unit = count[2];
+      const start = unit === 'month' ? (() => { const d = new Date(`${yesterday}T12:00:00`); d.setMonth(d.getMonth() - n); return shift(keyOf(d), 1); })()
+        : shift(yesterday, -(n * ({ day: 1, week: 7, fortnight: 14 })[unit]) + 1);
+      return withServices(span(start, yesterday, `Last ${n} ${unit}${n === 1 ? '' : 's'}`));
+    }
+    const rolling = q.match(/\b(?:past|last)\s+(fortnight)\b|\bpast\s+(week|month|year)\b/);
+    if (rolling) {
+      const unit = rolling[1] || rolling[2], days = { week: 7, fortnight: 14, month: 30, year: 365 }[unit];
+      return withServices(span(shift(yesterday, -days + 1), yesterday, `Past ${unit}`));
+    }
+    const calendar = q.match(/\b(this|last|previous)\s+(week|month|year)\b/);
+    if (calendar) {
+      const [, which, unit] = calendar, back = which !== 'this';
+      let start, end;
+      if (unit === 'week') { // Monday to Sunday
+        const monday = shift(today, -((now.getDay() + 6) % 7));
+        start = back ? shift(monday, -7) : monday; end = back ? shift(monday, -1) : yesterday;
+      } else if (unit === 'month') {
+        const first = new Date(now.getFullYear(), now.getMonth() - (back ? 1 : 0), 1);
+        start = keyOf(first); end = back ? keyOf(new Date(now.getFullYear(), now.getMonth(), 0)) : yesterday;
+      } else {
+        const year = now.getFullYear() - (back ? 1 : 0);
+        start = `${year}-01-01`; end = back ? `${year}-12-31` : yesterday;
+      }
+      if (end < start) return { error: `There isn't a complete day in this ${unit} yet. Try "yesterday" or "last ${unit}".` };
+      return withServices(span(start, end, `${which === 'this' ? 'This' : 'Last'} ${unit}`));
+    }
+    const monthYear = q.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b/);
+    const exact = q.match(/\b(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b/);
+    if (exact) return withServices({ date: `${exact[3]}-${String(MONTHS.indexOf(exact[2]) + 1).padStart(2, '0')}-${exact[1].padStart(2, '0')}` });
+    if (monthYear) {
+      const month = MONTHS.indexOf(monthYear[1]) + 1, year = +monthYear[2], mm = String(month).padStart(2, '0');
+      return withServices(span(`${year}-${mm}-01`, `${year}-${mm}-${new Date(year, month, 0).getDate()}`, `${monthYear[1][0].toUpperCase()}${monthYear[1].slice(1)} ${year}`));
+    }
+    if (q.includes('this time last year')) { const d = new Date(now); d.setFullYear(d.getFullYear() - 1); return withServices({ date: keyOf(d) }); }
+    const year = q.match(/\b(20\d{2})\b/);
+    if (year) return withServices(span(`${year[1]}-01-01`, `${year[1]}-12-31`, year[1]));
+    return { error: 'Try a date or a period, for example “7 April 2026”, “last 7 days”, “this month”, “last week” or “March 2026”.' };
   }
 
-  async function answerQuestion(question){
-    const parsed=parseQuestion(question), answer=$('askAnswer'); answer.hidden=false;
-    if(parsed.error){answer.textContent=parsed.error;return}
-    if(parsed.start){
-      try{const json=await window.HomeInsightsApi.request(cfg.sharedApi,{action:'range',start:parsed.start,end:parsed.end});if(json?.ok)(json.days||json.rows||[]).forEach(upsertDaily)}catch(error){console.warn('Ask range:',error)}
-      const rows=(window.HOME_INSIGHTS_DAILY||[]).filter(r=>r.date>=parsed.start&&r.date<=parsed.end),labels={electricity:'Electricity',gas:'Gas',water:'Water'};
-      if(!rows.length){answer.innerHTML=`<strong>No history available</strong><br>There are no shared records for ${parsed.label}.`;return}
-      const totals=parsed.services.map(service=>({name:labels[service],value:rows.reduce((sum,row)=>sum+(Number(row[`${service}Total`])||Number(service==='gas'?row.gasCost:service==='water'?row.waterCost:null)||0),0)}));
-      answer.innerHTML=`<strong>${parsed.label}</strong>`+totals.map(x=>`<div><b>${x.name}</b> ${money(x.value)}</div>`).join('')+`<br><strong>Total ${money(totals.reduce((s,x)=>s+x.value,0))}</strong>`;return
-    }
-    try{await fetchDay(parsed.date)}catch(error){console.warn('Ask day:',error)}
-    const row=recordFor(parsed.date);if(!row){answer.innerHTML='<strong>No history available for that date.</strong>';return}
-    const labels={electricity:'Electricity',gas:'Gas',water:'Water'},values=parsed.services.map(service=>({name:labels[service],value:row[`${service}Total`]??(service==='gas'?row.gasCost:service==='water'?row.waterCost:null)}));
-    answer.innerHTML=values.map(item=>`<div><b>${item.name}</b> ${money(item.value)}</div>`).join('')+`<br><strong>Combined ${money(values.reduce((s,x)=>s+(+x.value||0),0))}</strong>`;
+  /** One service's cost for one day, priced the same way as the service cards. */
+  function serviceCost(service, date, row) {
+    if (service === 'electricity') { const value = electricityCost(date, row).value; return Number.isFinite(+value) && value !== null ? +value : null; }
+    if (service === 'gas') { const value = window.HomeInsightsGasV2?.dailyCostFor(date); if (Number.isFinite(value)) return value; }
+    if (service === 'water') { const metered = date === dayKey() ? null : window.HomeInsightsWaterMeter?.costForDate(date); if (metered) return metered.cost; }
+    const fallback = Number(row?.[`${service}Total`] ?? (service === 'gas' ? row?.gasCost : service === 'water' ? row?.waterCost : null));
+    return row && Number.isFinite(fallback) ? fallback : null;
+  }
+
+  async function answerQuestion(question) {
+    const parsed = parseQuestion(question), answer = $('askAnswer'); answer.hidden = false;
+    if (parsed.error) { answer.textContent = parsed.error; return; }
+    if (parsed.date) { parsed.start = parsed.end = parsed.date; parsed.label = parsed.label || pretty(parsed.date); }
+    if (parsed.end > dayKey()) parsed.end = dayKey();
+    if (parsed.start > parsed.end) { answer.innerHTML = `<strong>${parsed.label}</strong><br>That period hasn't happened yet.`; return; }
+    answer.textContent = 'Working it out…';
+    try {
+      const json = await window.HomeInsightsApi.request(cfg.sharedApi, { action: 'range', start: parsed.start, end: parsed.end });
+      if (json?.ok) (json.days || json.rows || []).forEach(upsertDaily);
+    } catch (error) { console.warn('Ask range:', error); }
+    const dates = []; for (let d = parsed.start; d <= parsed.end; d = shift(d, 1)) dates.push(d);
+    const totals = parsed.services.map(service => {
+      let value = 0, missing = 0;
+      dates.forEach(date => { const cost = serviceCost(service, date, recordFor(date)); if (cost === null) missing++; else value += cost; });
+      return { service, name: LABELS[service], value, missing };
+    });
+    const known = totals.filter(t => t.missing < dates.length);
+    if (!known.length) { answer.innerHTML = `<strong>No history available</strong><br>There are no records for ${parsed.label.toLowerCase().startsWith('last') ? 'the ' : ''}${parsed.label}.`; return; }
+    const range = dates.length === 1 ? '' : ` · ${pretty(parsed.start)} – ${pretty(parsed.end)} (${dates.length} days)`;
+    const sum = known.reduce((s, t) => s + t.value, 0);
+    const lines = totals.map(t => `<div><b>${t.name}</b> ${t.missing === dates.length ? (t.service === 'water' && parsed.start === dayKey() ? 'meter reading arrives tomorrow' : 'no data') : money(t.value)}${t.missing && t.missing < dates.length ? ` <small>(${t.missing} day${t.missing === 1 ? '' : 's'} missing)</small>` : ''}</div>`).join('');
+    const notes = [];
+    if (dates.length > 1) notes.push(`about ${money(sum / dates.length)} a day`);
+    if (parsed.services.includes('gas')) notes.push('gas is averaged between meter readings');
+    answer.innerHTML = `<strong>${parsed.label}${range}</strong>${lines}<br><strong>Total ${money(sum)}</strong>${notes.length ? `<br><small>${notes.join(' · ')}</small>` : ''}`;
   }
 
   function start() {

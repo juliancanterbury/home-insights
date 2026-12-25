@@ -155,5 +155,14 @@
     window.addEventListener('storage', event => { if(event.key===meterKey||event.key===settingsKey) render(); });
     render();
   }
-  window.HomeInsightsGasV2 = { start, render, intervals };
+  const localKey = date => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+  /** Gas cost for one day: the meter-reading interval covering it, else the archive. Null if unknown. */
+  function dailyCostFor(dateString) {
+    const first = gasReadings()[0]?.time, noon = new Date(`${dateString}T12:00:00`);
+    const span = first && noon >= first ? intervalAt(dateString) : null;
+    if (span) return span.dailyMj * settings.rateCents / 100 + settings.supplyDaily;
+    const row = archivedDailyRows().find(r => localKey(r.date) === dateString);
+    return row ? row.cost : null;
+  }
+  window.HomeInsightsGasV2 = { start, render, intervals, dailyCostFor };
 })();
