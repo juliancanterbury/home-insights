@@ -46,9 +46,11 @@
     const labelEvery = Math.ceil(shown.length / 8);
     shown.forEach((d, i) => {
       const x = p.l + step * i + step / 2, h = d.litres / max * (base - p.t);
-      svg += `<rect class="water-bill-bar" x="${x - bw / 2}" y="${base - h}" width="${bw}" height="${h}" rx="3"><title>${dayLabel(d.date)}: ${litres(d.litres)}</title></rect>`;
+      const weekend = [0, 6].includes(new Date(`${d.date}T12:00:00`).getDay());
+      svg += `<rect class="water-bill-bar${weekend ? ' water-weekend' : ''}" x="${x - bw / 2}" y="${base - h}" width="${bw}" height="${h}" rx="3"><title>${dayLabel(d.date)}: ${litres(d.litres)}</title></rect>`;
       if (i % labelEvery === 0 || i === shown.length - 1) svg += `<text class="water-x" x="${x}" y="${H - 20}">${new Date(`${d.date}T12:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}</text>`;
     });
+    svg += `<rect class="water-bill-bar water-weekend" x="${W - p.r - 78}" y="6" width="10" height="10" rx="2"/><text class="water-x" x="${W - p.r - 62}" y="15" style="text-anchor:start">Weekend</text>`;
     box.innerHTML = svg + '</svg>';
   }
 
