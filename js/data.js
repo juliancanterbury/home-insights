@@ -11,6 +11,10 @@ window.HOME_INSIGHTS_CONFIG = {
   // Yarra Valley Water, from the bill issued 18 Dec 2026.
   // Fixed: water supply 22.30 + sewerage 127.37 + waterways 32.91 + parks 23.25 for 1 Oct - 31 Dec (92 days).
   // Usage: water and sewer, step 1 (0-440 L/day averaged over the bill), per kL.
-  water: { fixedPerDay: 205.83 / 92, usagePerKl: 3.8313, tariffSource: 'YVW bill 18 Dec 2026' }
+  water: {
+    fixedPerDay: 205.83 / 92, usagePerKl: 3.8313, tariffSource: 'YVW bill 18 Dec 2026',
+    charges: { period: '1 Oct – 31 Dec 2026', days: 92, items: [['Water supply system', 22.30], ['Sewerage system', 127.37], ['Waterways and drainage (Melbourne Water)', 32.91], ['Parks (Parks Victoria)', 23.25]] },
+    usage: { label: 'Water and sewer usage, step 1 (0–440 L/day)', period: '15 Sep – 18 Dec 2026' }
+  }
 };
 window.HOME_INSIGHTS_DAILY = [];

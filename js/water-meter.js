@@ -29,7 +29,9 @@
     const cost = costFor(day.litres);
     if (cost === null) return null;
     const yesterday = dayKey(new Date(Date.now() - 86400000));
-    return { date: day.date, litres: day.litres, cost, label: day.date === yesterday ? 'yesterday' : new Date(`${day.date}T12:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) };
+    const fixed = window.HomeInsights.cfg.water.fixedPerDay;
+    const cents = v => Math.round(v * 100) / 100; // parts shown to the cent add up to the total shown
+    return { date: day.date, litres: day.litres, cost, fixed, usage: cents(cost) - cents(fixed), label: day.date === yesterday ? 'yesterday' : new Date(`${day.date}T12:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) };
   }
 
   function renderChart(days) {

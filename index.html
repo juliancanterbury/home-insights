@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="css/design-system.css?v=20260808v1">
   <link rel="stylesheet" href="css/cockpit.css?v=20260830v1">
   <link rel="stylesheet" href="css/cockpit-expanded.css?v=20260905v7">
-  <link rel="stylesheet" href="css/repairs.css?v=20261226v3">
+  <link rel="stylesheet" href="css/repairs.css?v=20261227v1">
 </head>
 <body>
   <div class="app-shell">
@@ -277,14 +277,15 @@
         <div class="chart-empty" id="dataEmpty" hidden><div><strong>No records yet</strong>Live and historical source data will appear here without cluttering the main screens.</div></div>
       </section>
 
-      <section class="page" id="more" aria-labelledby="moreTitle"><div class="page-intro"><p class="eyebrow">More</p><h1 id="moreTitle">Tools and records.</h1></div><div class="more-grid"><button data-page-link="water"><span>●</span><b>Water</b><small>Usage, bills and meter-reading history</small></button><button data-page-link="meters"><span>◉</span><b>Meter readings</b><small>Add gas and water readings or photos</small></button><button data-page-link="weather"><span>☁</span><b>Weather</b><small>Hourly and seven-day forecast</small></button><button data-page-link="data"><span>≡</span><b>Detailed data</b><small>Search, inspect and export records</small></button><button data-page-link="ask"><span>⌕</span><b>Ask Home Insights</b><small>Ask questions about dates and costs</small></button></div></section>
+      <section class="page" id="more" aria-labelledby="moreTitle"><div class="page-intro"><p class="eyebrow">More</p><h1 id="moreTitle">Tools and records.</h1></div><div class="more-grid"><button data-page-link="water"><span>●</span><b>Water</b><small>Usage, bills and meter-reading history</small></button><button data-page-link="meters"><span>◉</span><b>Meter readings</b><small>Add gas and water readings or photos</small></button><button data-page-link="weather"><span>☁</span><b>Weather</b><small>Hourly and seven-day forecast</small></button><button data-page-link="rates"><span>$</span><b>Rates &amp; tariffs</b><small>Council rates and the prices behind every cost</small></button><button data-page-link="data"><span>≡</span><b>Detailed data</b><small>Search, inspect and export records</small></button><button data-page-link="ask"><span>⌕</span><b>Ask Home Insights</b><small>Ask questions about dates and costs</small></button></div></section>
 
+      <section class="page rates-page" id="rates" aria-labelledby="ratesTitle"><div class="page-intro"><p class="eyebrow">Rates &amp; tariffs</p><h1 id="ratesTitle">What the house is charged.</h1><p class="chart-note" id="ratesIntro"></p></div><div id="ratesCouncil"></div><div id="ratesTariffs"></div></section>
       <section class="page ask-page" id="ask" aria-labelledby="askTitle"><div class="page-intro centered"><p class="eyebrow">Ask Home Insights</p><h1 id="askTitle">Ask about your house.</h1></div><form class="ask-form" id="askForm"><input id="askInput" placeholder="How much did gas and water cost on 7 April 2026?" autocomplete="off"><button type="submit" aria-label="Ask">↑</button></form><div class="ask-answer" id="askAnswer" hidden></div></section>
     </main>
 
     <nav class="bottom-nav" aria-label="Primary navigation"><button class="active" data-page-link="home"><span>⌂</span><small>Home</small></button><button data-page-link="cockpit"><span>⌁</span><small>Cockpit</small></button><button data-page-link="electricity"><span>⚡</span><small>Electricity</small></button><button data-page-link="costs"><span>$</span><small>Services</small></button><button data-page-link="water"><span>●</span><small>Water</small></button><button data-page-link="weather"><span>☁</span><small>Weather</small></button><button data-page-link="more"><span>•••</span><small>More</small></button></nav>
   </div>
-  <script src="js/data.js?v=20261224v2"></script>
+  <script src="js/data.js?v=20261227v1"></script>
   <script src="js/api.js?v=20260726v2"></script>
   <script src="js/history-data.js?v=20260726v2"></script>
   <script src="js/core.js?v=20261224v1"></script>
@@ -292,20 +293,21 @@
   <script src="js/gas-history.js?v=20260906v1"></script>
   <script src="js/water-history.js?v=20261224v1"></script>
   <script src="js/water-v2.js?v=20260906v1"></script>
-  <script src="js/water-meter.js?v=20261226v2"></script>
+  <script src="js/water-meter.js?v=20261227v1"></script>
   <script src="js/router.js?v=20260830v3"></script>
   <script src="js/charts.js?v=20260905v1"></script>
   <script src="js/sankey.js?v=20261224v1"></script>
   <script src="js/theme.js?v=20260726v2"></script>
-  <script src="js/costs.js?v=20261226v2"></script>
+  <script src="js/costs.js?v=20261227v1"></script>
   <script src="js/live.js?v=20261222v1"></script>
   <script src="js/weather.js?v=20260726v2"></script>
   <script src="js/local-data.js?v=20260905v1"></script>
-  <script src="js/gas-v2.js?v=20261226v2"></script>
+  <script src="js/gas-v2.js?v=20261227v1"></script>
+  <script src="js/rates.js?v=20261227v1"></script>
   <script src="js/cloud-meters.js?v=20261224v1"></script>
   <script src="js/chart-interactions.js?v=20260808v1"></script>
   <script src="js/electricity-date.js?v=20260726v3"></script>
   <script src="js/cockpit.js?v=20261224v1"></script>
-  <script src="js/bootstrap.js?v=20261224v1"></script>
+  <script src="js/bootstrap.js?v=20261227v1"></script>
 </body>
 </html>

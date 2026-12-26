@@ -164,5 +164,5 @@
     const row = archivedDailyRows().find(r => localKey(r.date) === dateString);
     return row ? row.cost : null;
   }
-  window.HomeInsightsGasV2 = { start, render, intervals, dailyCostFor };
+  window.HomeInsightsGasV2 = { start, render, intervals, dailyCostFor, tariff: () => ({ ...settings }) };
 })();

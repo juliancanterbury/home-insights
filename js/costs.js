@@ -28,7 +28,11 @@
     setText('costTotal', money(total));
     const waterNote = metered ? (metered.date === date ? 'metered' : metered.label + ' · metered') : 'daily average';
     const homeWaterNote = document.querySelector('#homeWaterCost + em'); if (homeWaterNote) homeWaterNote.textContent = waterNote;
-    setText('costWaterCaption', metered ? `${Math.round(metered.litres)} L ${metered.label === 'yesterday' ? 'yesterday' : 'on ' + metered.label} · metered` : row?.waterSource || 'Latest bill daily average');
+    setText('costWaterCaption', metered ? `${money(metered.fixed)} service + ${money(metered.usage)} usage · ${Math.round(metered.litres)} L ${metered.label === 'yesterday' ? 'yesterday' : 'on ' + metered.label}` : row?.waterSource || 'Latest bill daily average');
+    const waterDetail = $('serviceWater')?.querySelector('p'), tariff = cfg.water;
+    if (waterDetail) waterDetail.textContent = metered
+      ? `Service charges ${money(metered.fixed)}/day (water supply, sewerage, waterways and parks: ${money(tariff.fixedPerDay * 92)} a quarter) + usage ${Math.round(metered.litres)} L × $${tariff.usagePerKl.toFixed(4)}/kL = ${money(metered.usage)}. Today's reading arrives tomorrow, so today shows the last metered day.`
+      : 'Before the digital meter, water is the bill total averaged across its billing period (service and usage combined).';
     const note = document.querySelector('#homeElectricityCost + em');
     if (note) note.textContent = cost.estimate ? 'supply only · recorder offline' : 'running cost';
     if (includeHome) { setText('homeElectricityCost', money(electric)); setText('homeGasCost', money(gas)); setText('homeWaterCost', money(water)); setText('homeTotalCost', money(total)); }
