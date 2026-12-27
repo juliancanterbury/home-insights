@@ -37,3 +37,5 @@
 .rates-table th:first-child,.rates-table td:first-child{text-align:left;padding-left:0}
 .rates-table td small{display:block;color:var(--muted);font-size:11px}
 .rates-table tr.rates-step2 td:nth-child(3){color:var(--accent)}
+.rates-table tr.rates-missing td{color:var(--muted);font-style:italic}
+.rates-table tr.rates-missing td:nth-child(2){text-align:left}

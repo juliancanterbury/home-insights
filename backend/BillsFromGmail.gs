@@ -98,6 +98,32 @@ function printWaterBillsForSite() {
   if (unparsed.length) Logger.log(`${unparsed.length} PDFs could not be read automatically; see the "Bills" sheet (parsed = check PDF).`);
 }
 
+/**
+ * Council rate notices: logs what was read into the Bills sheet, then lists every council email
+ * (with or without a PDF) so notices sent as eNotices download links can be found too.
+ * Copy the output to Claude.
+ */
+function printCouncilBillsForSite() {
+  const kind = r => /rate|instal|valuation|notice/i.test(`${r.subject} ${r.file}`) && !/receipt|animal|registration|acknowledg/i.test(`${r.subject} ${r.file}`) ? 0 : 1;
+  const rows = readBills_().filter(r => r.source === 'council').sort((x, y) => kind(x) - kind(y) || String(x.emailDate).localeCompare(String(y.emailDate)));
+  Logger.log(`${rows.length} council PDFs in the Bills sheet:\n` + rows.map(r =>
+    `${r.emailDate} | ${r.subject} | ${r.file} | issued ${r.issueDate || '?'} | period ${r.periodStart || '?'} to ${r.periodEnd || '?'} | total ${r.total || '?'} | parsed ${r.parsed} | ${r.details || ''}`).join('\n'));
+
+  // Rate notices sent as eNotices download links have no PDF attached. List those emails only,
+  // reading headers (cheap) and pausing between calls to stay inside Gmail's per-minute quota.
+  const attached = new Set();
+  const ids = query => { const out = []; let token; do { const p = Gmail.Users.Messages.list('me', { q: query, maxResults: 100, pageToken: token }); token = p.nextPageToken; (p.messages || []).forEach(m => out.push(m.id)); } while (token && out.length < 300); return out; };
+  ids('from:(enotices.com.au) has:attachment').forEach(id => attached.add(id));
+  const lines = ids('from:(enotices.com.au) OR subject:("rate notice" OR "rates notice" OR "valuation and rate")').map(id => {
+    Utilities.sleep(60);
+    const m = Gmail.Users.Messages.get('me', id, { format: 'metadata', metadataHeaders: ['From', 'Subject'] });
+    const header = name => (((m.payload && m.payload.headers) || []).find(h => h.name.toLowerCase() === name) || {}).value || '';
+    const domain = (header('from').match(/@([^>\s]+)/) || [])[1] || '';
+    return `${billDateKey_(new Date(Number(m.internalDate)))} | ${domain} | ${header('subject')} | ${attached.has(id) ? 'PDF attached' : 'no attachment (link?)'}`;
+  }).sort();
+  Logger.log(`${lines.length} rate-notice emails (date | sender domain | subject | attachment):\n${lines.join('\n')}`);
+}
+
 // ---------- Parsers ----------
 
 const MONTH_INDEX_ = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };

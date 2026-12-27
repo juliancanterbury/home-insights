@@ -26,6 +26,21 @@
     instalments: [['2026-09-30', 1033.92], ['2026-11-30', 1033.00], ['2027-02-28', 1033.00], ['2027-05-31', 1033.00]]
   };
 
+  // Annual rate notices, from the PDFs in Gmail (Moreland until Sep 2022, then Merri-bek).
+  // rate = council residential rate, rateInDollar = its rate on CIV, waste = all bin charges,
+  // levy = the State's fire/emergency levy (FSPL until 2024-25, ESVF from 2025-26). 2025-26 not yet read.
+  const HISTORY = [
+    { year: '2021–22', issued: '2021-07-27', rate: 2671.13, rateInDollar: 0.0024283, waste: 247.03, levy: 114.00 + 64.90, levyName: 'Fire Services Property Levy', cap: 1.5, total: 3097.06 },
+    { year: '2022–23', issued: '2022-07-26', rate: 2805.69, rateInDollar: 0.0021175, waste: 275.22, levy: 117.00 + 70.23, levyName: 'Fire Services Property Levy', cap: 1.75, total: 3268.14 },
+    { year: '2023–24', issued: '2023-07-28', rate: 3115.20, rateInDollar: 0.0022656, waste: 136.27 + 54.05 + 91.36 + 14.73, levy: 125.00 + 63.25, levyName: 'Fire Services Property Levy', cap: 3.5, total: 3599.86, note: 'four separate bin charges from this year' },
+    { year: '2024–25', issued: '2024-07-26', rate: 3270.96, rateInDollar: 0.0023364, waste: 148.07 + 57.50 + 100.49 + 17.31, levy: 132.00 + 121.80, levyName: 'Fire Services Property Levy', cap: 2.75, total: 3848.13 },
+    { year: '2025–26', missing: true },
+    { year: '2026–27', issued: '2026-07-30', rate: 3275.31, rateInDollar: 0.00233951, waste: 191.64 + 71.71 + 196.16 + 16.90, levy: 139.00 + 242.20, levyName: 'Emergency Services and Volunteers Fund', cap: 2.75, total: 4132.92, note: 'larger weekly food & garden bin' }
+  ];
+  HISTORY.filter(h => !h.missing).forEach(h => {
+    if (Math.abs(h.rate + h.waste + h.levy - h.total) > 0.011) console.warn('Rates', h.year, 'parts do not add up to', h.total);
+  });
+
   const esc = value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const pretty = key => new Date(`${key}T12:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
   const today = () => window.HomeInsights.dayKey();
@@ -86,16 +101,33 @@
       <div class="rates-table-wrap"><table class="rates-table"><thead><tr><th>Bill</th><th>Days</th><th>Used</th><th>Usage $/kL</th><th>Usage</th><th>Service</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table></div></div></section>`;
   }
 
+  function historyHtml() {
+    let previous = null;
+    const rows = HISTORY.map(h => {
+      if (h.missing) { previous = null; return `<tr class="rates-missing"><td>${h.year}</td><td colspan="6">Notice not read yet</td></tr>`; }
+      const change = previous ? (h.total / previous.total - 1) * 100 : null;
+      const gap = previous === null && HISTORY.indexOf(h) > 0;
+      previous = h;
+      return `<tr><td>${h.year}<small>rate cap ${h.cap}%</small></td><td>${money(h.rate)}<small>${(h.rateInDollar * 100).toFixed(4)}¢ per $</small></td><td>${money(h.waste)}${h.note ? `<small>${esc(h.note)}</small>` : ''}</td><td>${money(h.levy)}<small>${h.levyName === 'Fire Services Property Levy' ? 'fire levy' : 'emergency fund'}</small></td><td><b>${money(h.total)}</b></td><td>${money(h.total / 365)}</td><td>${change === null ? (gap ? '—' : '') : `${change >= 0 ? '+' : '−'}${Math.abs(change).toFixed(1)}%`}</td></tr>`;
+    }).reverse().join('');
+    const known = HISTORY.filter(h => !h.missing), first = known[0], last = known.at(-1);
+    const years = Number(last.year.slice(0, 4)) - Number(first.year.slice(0, 4));
+    const growth = (Math.pow(last.total / first.total, 1 / years) - 1) * 100;
+    return `<section class="rates-section"><p class="eyebrow">Council rates · history</p><div class="rates-card"><h2>How the yearly bill has changed <small>Up ${money(last.total - first.total)} (${((last.total / first.total - 1) * 100).toFixed(0)}%) from ${first.year} to ${last.year}, about ${growth.toFixed(1)}% a year. The council's rate cap limits the average increase in council rates, not waste charges or the State levy.</small></h2>
+      <div class="rates-table-wrap"><table class="rates-table"><thead><tr><th>Year</th><th>Council rate</th><th>Waste</th><th>State levy</th><th>Total</th><th>Per day</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table></div></div></section>`;
+  }
+
   function render() {
     if (!$('ratesCouncil')) return;
     $('ratesIntro').textContent = 'Fixed yearly and quarterly charges, and the prices Home Insights uses to cost each day. Council rates are not included in the daily household totals.';
-    $('ratesCouncil').innerHTML = councilHtml();
+    $('ratesCouncil').innerHTML = councilHtml() + historyHtml();
     $('ratesTariffs').innerHTML = tariffsHtml() + waterHistoryHtml();
   }
 
   window.HomeInsightsRates = {
     start() { render(); window.addEventListener('hashchange', () => { if (location.hash === '#/rates') render(); }); },
     render,
-    council: COUNCIL
+    council: COUNCIL,
+    history: HISTORY
   };
 })();
