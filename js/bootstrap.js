@@ -5,6 +5,7 @@
   run('Router', () => window.HomeInsightsRouter.start());
   run('Theme', () => window.HomeInsightsTheme.start());
   run('Costs', () => window.HomeInsightsCosts.start());
+  run('Ask', () => window.HomeInsightsAsk?.start());
   run('Gas V2', () => window.HomeInsightsGasV2.start());
   run('Water V2', () => window.HomeInsightsWaterV2.start());
   run('Water meter', () => window.HomeInsightsWaterMeter?.start());

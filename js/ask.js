@@ -1,0 +1,427 @@
+(() => {
+  'use strict';
+  /**
+   * Ask Home Insights: answers questions about cost and usage from the data already on the site.
+   * Everything is worked out per day (one value per day for each measure), then summed, compared,
+   * ranked or grouped. Days without data are counted and reported, never treated as zero.
+   */
+  const { cfg, $, money, dayKey, recordFor, upsertDaily, electricityCost } = window.HomeInsights;
+
+  // ---------- Dates ----------
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  const MONTH_RE = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+  const monthIndex = text => MONTHS.findIndex(m => m.startsWith(text.slice(0, 3)));
+  const keyOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const noon = key => new Date(`${key}T12:00:00`);
+  const shift = (key, days) => { const d = noon(key); d.setDate(d.getDate() + days); return keyOf(d); };
+  const shiftMonths = (key, months) => { const d = noon(key), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + months); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return keyOf(d); };
+  const monthEnd = (y, m) => keyOf(new Date(y, m + 1, 0));
+  const daysBetween = (a, b) => Math.round((noon(b) - noon(a)) / 86400000) + 1;
+  const pretty = key => noon(key).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+  const monthLabel = key => noon(key).toLocaleDateString('en-AU', { month: 'short', year: 'numeric' });
+  const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const span = (start, end, label) => ({ start, end, label });
+
+  // Southern hemisphere seasons: summer Dec–Feb (named by the year it ends in, e.g. "summer 2026" = Dec 2025–Feb 2026).
+  const SEASONS = { summer: [11, 2], autumn: [2, 3], fall: [2, 3], winter: [5, 3], spring: [8, 3] };
+  function season(name, year) {
+    const [startMonth, length] = SEASONS[name], startYear = name === 'summer' ? year - 1 : year;
+    const start = keyOf(new Date(startYear, startMonth, 1)), endD = new Date(startYear, startMonth + length, 0);
+    return span(start, keyOf(endD), `${cap(name === 'fall' ? 'autumn' : name)} ${name === 'summer' ? `${startYear}–${String(year).slice(2)}` : year}`);
+  }
+
+  /**
+   * Finds one period in a piece of text. Relative periods end yesterday, the last complete day
+   * (today has no metered water and only part of a day's electricity).
+   */
+  function parsePeriod(text, today = dayKey()) {
+    const q = ` ${text.toLowerCase()} `, yesterday = shift(today, -1), now = noon(today), year = now.getFullYear();
+    let m;
+    if (/\btoday\b/.test(q)) return span(today, today, 'Today (so far)');
+    if (/\byesterday\b/.test(q)) return span(yesterday, yesterday, 'Yesterday');
+    if ((m = q.match(new RegExp(`\\bfrom\\s+(\\d{1,2})\\s+${MONTH_RE}\\s+(\\d{4})\\s+(?:to|until|-|–)\\s+(\\d{1,2})\\s+${MONTH_RE}\\s+(\\d{4})`)))) {
+      const a = keyOf(new Date(+m[3], monthIndex(m[2]), +m[1])), b = keyOf(new Date(+m[6], monthIndex(m[5]), +m[4]));
+      return span(a, b, `${pretty(a)} to ${pretty(b)}`);
+    }
+    if ((m = q.match(new RegExp(`\\bsince\\s+(?:(\\d{1,2})\\s+)?${MONTH_RE}\\s+(\\d{4})`)))) {
+      const a = keyOf(new Date(+m[3], monthIndex(m[2]), m[1] ? +m[1] : 1));
+      return span(a, yesterday, `Since ${pretty(a)}`);
+    }
+    if ((m = q.match(/\b(?:last|past|previous|prior|preceding)\s+(\d{1,3})\s+(day|week|fortnight|month|year)s?\b/))) {
+      const n = +m[1], unit = m[2];
+      const start = unit === 'month' ? shift(shiftMonths(yesterday, -n), 1) : unit === 'year' ? shift(shiftMonths(yesterday, -12 * n), 1)
+        : shift(yesterday, -(n * ({ day: 1, week: 7, fortnight: 14 })[unit]) + 1);
+      return span(start, yesterday, `Last ${n} ${unit}${n === 1 ? '' : 's'}`);
+    }
+    if ((m = q.match(/\bpast\s+(week|fortnight|month|year)\b|\b(?:last|past)\s+(fortnight)\b/))) {
+      const unit = m[1] || m[2];
+      const start = unit === 'month' ? shift(shiftMonths(yesterday, -1), 1) : unit === 'year' ? shift(shiftMonths(yesterday, -12), 1) : shift(yesterday, -({ week: 7, fortnight: 14 })[unit] + 1);
+      return span(start, yesterday, `Past ${unit}`);
+    }
+    if ((m = q.match(/\b(this|last|previous)\s+(summer|autumn|fall|winter|spring)\b/))) {
+      const name = m[2], [startMonth] = SEASONS[name];
+      // "this winter" = the most recent winter that has started; "last winter" = the one before.
+      let y = name === 'summer' ? (now.getMonth() >= 11 ? year + 1 : year) : year;
+      if (name !== 'summer' && now.getMonth() < startMonth) y -= 1;
+      if (m[1] !== 'this') y -= 1;
+      const s = season(name, y);
+      return s.end > yesterday ? span(s.start, yesterday, `${s.label} (so far)`) : s;
+    }
+    if ((m = q.match(/\b(summer|autumn|fall|winter|spring)\s+(\d{4})\b/))) return season(m[1], +m[2]);
+    if ((m = q.match(/\b(this|last|previous)\s+(week|month|quarter|year)\b/))) {
+      const [, which, unit] = m, back = which !== 'this';
+      let start, end;
+      if (unit === 'week') {
+        const monday = shift(today, -((now.getDay() + 6) % 7));
+        start = back ? shift(monday, -7) : monday; end = back ? shift(monday, -1) : yesterday;
+      } else if (unit === 'month') {
+        start = keyOf(new Date(year, now.getMonth() - (back ? 1 : 0), 1)); end = back ? monthEnd(year, now.getMonth() - 1) : yesterday;
+      } else if (unit === 'quarter') {
+        const q0 = Math.floor(now.getMonth() / 3) * 3 - (back ? 3 : 0);
+        start = keyOf(new Date(year, q0, 1)); end = back ? monthEnd(year, q0 + 2) : yesterday;
+      } else {
+        const y = year - (back ? 1 : 0); start = `${y}-01-01`; end = back ? `${y}-12-31` : yesterday;
+      }
+      if (end < start) return { error: `There isn't a complete day in this ${unit} yet.` };
+      return span(start, end, `${which === 'this' ? 'This' : 'Last'} ${unit}`);
+    }
+    if ((m = q.match(/\bq([1-4])\s*(\d{4})\b/))) {
+      const q0 = (+m[1] - 1) * 3, y = +m[2];
+      return span(keyOf(new Date(y, q0, 1)), monthEnd(y, q0 + 2), `Q${m[1]} ${y}`);
+    }
+    if ((m = q.match(/\b(?:fy|financial year)\s*(\d{4})(?:[-–\/](\d{2,4}))?/))) {
+      const y = m[2] ? +m[1] : +m[1] - 1; // "FY2026" = Jul 2025–Jun 2026; "FY 2025-26" = the same
+      return span(`${y}-07-01`, `${y + 1}-06-30`, `Financial year ${y}–${String(y + 1).slice(2)}`);
+    }
+    if ((m = q.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}\\s+(\\d{4})\\b`)))) {
+      const d = keyOf(new Date(+m[3], monthIndex(m[2]), +m[1]));
+      return span(d, d, pretty(d));
+    }
+    if ((m = q.match(new RegExp(`\\b${MONTH_RE}\\s+(\\d{4})\\b`)))) {
+      const mi = monthIndex(m[1]), y = +m[2];
+      return span(keyOf(new Date(y, mi, 1)), monthEnd(y, mi), `${cap(MONTHS[mi])} ${y}`);
+    }
+    if ((m = q.match(new RegExp(`\\b(?:in|for|during)\\s+${MONTH_RE}\\b`)))) {
+      const mi = monthIndex(m[1]), y = mi > now.getMonth() || (mi === now.getMonth() && false) ? year - 1 : year;
+      const end = monthEnd(y, mi) > yesterday ? yesterday : monthEnd(y, mi);
+      return span(keyOf(new Date(y, mi, 1)), end, `${cap(MONTHS[mi])} ${y}${end === yesterday ? ' (so far)' : ''}`);
+    }
+    if (q.includes('this time last year')) { const d = keyOf(new Date(year - 1, now.getMonth(), now.getDate())); return span(d, d, pretty(d)); }
+    if ((m = q.match(/\b(20\d{2})\b/))) return span(`${m[1]}-01-01`, `${m[1]}-12-31`, m[1]);
+    return null;
+  }
+
+  // ---------- Measures: one value per day ----------
+  const water = () => window.HomeInsightsWaterMeter, gas = () => window.HomeInsightsGasV2;
+  const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(+v) ? null : +v);
+  const sum = (...vals) => vals.some(v => v === null) ? null : vals.reduce((a, b) => a + b, 0);
+
+  function waterCost(date, row) {
+    if (date !== dayKey()) { const m = water()?.costForDate(date); if (m) return m.cost; }
+    return row ? num(row.waterTotal ?? row.waterCost) : null;
+  }
+  function waterLitres(date, row) {
+    const day = (window.HomeInsightsWaterDaily?.days || []).find(d => d.date === date);
+    return day ? day.litres : row ? num(row.waterLitres) : null;
+  }
+  const selfSolar = row => {
+    const direct = sum(num(row?.solarHouse), num(row?.solarBattery));
+    if (direct !== null) return direct;
+    const s = num(row?.solarKwh), e = num(row?.exportKwh);
+    return s === null || e === null ? null : Math.max(0, s - e);
+  };
+
+  /** Every measure Ask knows: label, unit, how to get one day's value, and how to format it. */
+  const MEASURES = {
+    electricity: { label: 'Electricity', unit: '$', day: (d, r) => num(electricityCost(d, r).value) },
+    gas: { label: 'Gas', unit: '$', day: (d, r) => num(gas()?.dailyCostFor(d)) ?? (r ? num(r.gasTotal ?? r.gasCost) : null) },
+    water: { label: 'Water', unit: '$', day: waterCost },
+    loadKwh: { label: 'Electricity used', unit: 'kWh', day: (d, r) => num(r?.loadKwh) },
+    importKwh: { label: 'Grid import', unit: 'kWh', day: (d, r) => num(r?.importKwh) },
+    freeImportKwh: { label: 'Free-window import', unit: 'kWh', day: (d, r) => num(r?.freeImportKwh) },
+    exportKwh: { label: 'Exported to grid', unit: 'kWh', day: (d, r) => num(r?.exportKwh) },
+    solarKwh: { label: 'Solar generated', unit: 'kWh', day: (d, r) => num(r?.solarKwh) },
+    batteryKwh: { label: 'Battery discharged', unit: 'kWh', day: (d, r) => num(r?.batteryDischargeKwh) },
+    gasMJ: { label: 'Gas used', unit: 'MJ', day: (d, r) => num(gas()?.dailyMjFor(d)) ?? num(r?.gasMJ) },
+    waterLitres: { label: 'Water used', unit: 'L', day: waterLitres },
+    feedIn: { label: 'Feed-in credit', unit: '$', day: (d, r) => { const e = num(r?.exportKwh); return e === null ? null : e * cfg.feedInRate; } },
+    solarSaving: { label: 'Solar saving', unit: '$', note: 'solar used at home × import price, plus feed-in credit',
+      day: (d, r) => { const s = selfSolar(r), e = num(r?.exportKwh); return s === null || e === null ? null : s * cfg.importRate + e * cfg.feedInRate; } },
+    freeSaving: { label: 'Free-window saving', unit: '$', note: 'free-window imports × normal import price',
+      day: (d, r) => { const f = num(r?.freeImportKwh); return f === null ? null : f * cfg.importRate; } },
+    batterySaving: { label: 'Battery saving', unit: '$', note: 'battery energy used × import price (upper estimate)',
+      day: (d, r) => { const b = num(r?.batteryHouse) ?? num(r?.batteryDischargeKwh); return b === null ? null : b * cfg.importRate; } }
+  };
+  const fmt = (key, v) => {
+    if (v === null || v === undefined) return 'no data';
+    const u = MEASURES[key]?.unit || '$';
+    if (u === '$') return money(v);
+    const digits = u === 'kWh' && Math.abs(v) < 100 ? 1 : 0;
+    return `${v.toLocaleString('en-AU', { maximumFractionDigits: digits, minimumFractionDigits: digits })} ${u}`;
+  };
+
+  /** Which measures a question is about. Cost of all three services unless it names something else. */
+  function measuresFor(q) {
+    const has = re => re.test(q), out = [];
+    const usage = has(/\b(use|used|usage|consum\w*|how many|how much (?:water|gas|electricity|power|energy) did)\b|\bkwh\b|\blitres?\b|\bmj\b/) && !has(/\bcost|spend|spent|pay|paid|bill|\$/);
+    if (has(/\bsolar\b/) && has(/sav|worth|benefit|value/)) out.push('solarSaving');
+    else if (has(/\bsolar\b/)) out.push('solarKwh');
+    if (has(/\bbattery\b/) && has(/sav|worth|benefit|value/)) out.push('batterySaving'); else if (has(/\bbattery\b/)) out.push('batteryKwh');
+    if (has(/\bfree\b/) && has(/sav|worth|value/)) out.push('freeSaving'); else if (has(/\bfree\b/)) out.push('freeImportKwh');
+    if (has(/feed[- ]?in|\bearn|\bcredit/)) out.push('feedIn'); else if (has(/\bexport|fed back|send back|sent to the grid/)) out.push('exportKwh');
+    if (has(/\bimport|from the grid|grid power|bought/)) out.push('importKwh');
+    if (out.length) return out;
+    const named = [['electricity', /electric|power|\bkwh\b/], ['gas', /\bgas\b|\bmj\b/], ['water', /\bwater\b|\blitres?\b/]].filter(([, re]) => has(re)).map(([k]) => k);
+    const services = named.length ? named : ['electricity', 'gas', 'water'];
+    return usage ? services.map(s => ({ electricity: 'loadKwh', gas: 'gasMJ', water: 'waterLitres' })[s]) : services;
+  }
+  const isCost = key => MEASURES[key].unit === '$' && ['electricity', 'gas', 'water'].includes(key);
+
+  // ---------- Data ----------
+  const loaded = new Set();
+  async function ensureRange(start, end) {
+    const k = `${start}|${end}`; if (loaded.has(k)) return;
+    try {
+      const json = await window.HomeInsightsApi.request(cfg.sharedApi, { action: 'range', start, end });
+      if (json?.ok) (json.days || json.rows || []).forEach(upsertDaily);
+      loaded.add(k);
+    } catch (error) { console.warn('Ask range:', error); }
+  }
+  function datesIn(p) { const out = []; for (let d = p.start; d <= p.end; d = shift(d, 1)) out.push(d); return out; }
+  /** Total of each measure over a period, with how many days had data. */
+  function totals(p, keys) {
+    const dates = datesIn(p);
+    return keys.map(key => {
+      let value = 0, have = 0, best = null, worst = null;
+      dates.forEach(date => {
+        const v = MEASURES[key].day(date, recordFor(date));
+        if (v === null) return;
+        value += v; have++;
+        if (!best || v > best.v) best = { date, v };
+        if (!worst || v < worst.v) worst = { date, v };
+      });
+      return { key, value: have ? value : null, have, days: dates.length, best, worst };
+    });
+  }
+  const combined = list => {
+    const costs = list.filter(t => isCost(t.key));
+    return costs.length > 1 && costs.length === list.length ? costs.reduce((s, t) => s + (t.value || 0), 0) : null;
+  };
+
+  // ---------- Grouping (breakdowns and rankings) ----------
+  const UNIT_RE = /\b(day|daily|week|weekly|month|monthly|quarter|quarterly|year|yearly|annual|annually|season|seasonal)s?\b/;
+  const unitOf = w => ({ daily: 'day', weekly: 'week', monthly: 'month', quarterly: 'quarter', yearly: 'year', annual: 'year', annually: 'year', seasonal: 'season' })[w] || w;
+  function groupKey(date, unit) {
+    const d = noon(date), y = d.getFullYear(), mth = d.getMonth();
+    if (unit === 'day') return [date, pretty(date)];
+    if (unit === 'week') { const monday = shift(date, -((d.getDay() + 6) % 7)); return [monday, `Week of ${pretty(monday)}`]; }
+    if (unit === 'month') return [`${y}-${String(mth + 1).padStart(2, '0')}`, monthLabel(date)];
+    if (unit === 'quarter') { const q = Math.floor(mth / 3) + 1; return [`${y}-Q${q}`, `Q${q} ${y}`]; }
+    if (unit === 'season') {
+      const name = mth === 11 || mth < 2 ? 'summer' : mth < 5 ? 'autumn' : mth < 8 ? 'winter' : 'spring', sy = name === 'summer' && mth === 11 ? y + 1 : y;
+      const s = season(name, sy); return [s.start, s.label];
+    }
+    return [String(y), String(y)];
+  }
+  function grouped(p, key, unit) {
+    const groups = new Map();
+    datesIn(p).forEach(date => {
+      const [k, label] = groupKey(date, unit);
+      // A group cut off by the start or end of the period is marked partial (e.g. a week that began last year).
+      if (!groups.has(k)) groups.set(k, { k, label, value: 0, have: 0, days: 0, partial: groupKey(shift(date, -1), unit)[0] === k });
+      if (date === p.end && groupKey(shift(date, 1), unit)[0] === k) groups.get(k).partial = true;
+      const g = groups.get(k), v = MEASURES[key].day(date, recordFor(date));
+      g.days++; if (v !== null) { g.value += v; g.have++; }
+    });
+    return [...groups.values()];
+  }
+
+  // ---------- Answers ----------
+  const coverage = t => t.have === t.days ? '' : t.have === 0 ? '' : ` <small>(${t.days - t.have} day${t.days - t.have === 1 ? '' : 's'} missing)</small>`;
+  const rangeText = p => p.start === p.end ? pretty(p.start) : `${pretty(p.start)} – ${pretty(p.end)} (${daysBetween(p.start, p.end)} days)`;
+  const meterStart = () => (window.HomeInsightsWaterDaily?.days || [])[0]?.date || '9999';
+  const notesFor = (keys, from = '0000') => {
+    const notes = keys.map(k => MEASURES[k].note).filter(Boolean);
+    if (keys.includes('gas') || keys.includes('gasMJ')) notes.push('gas is averaged between meter readings');
+    if ((keys.includes('water') || keys.includes('waterLitres')) && from < meterStart()) notes.push('water before the digital meter is a bill average');
+    return [...new Set(notes)];
+  };
+  const pct = (a, b) => (b ? (a / b - 1) * 100 : null);
+  const changeText = (a, b, key) => {
+    if (a === null || b === null) return '';
+    const diff = a - b, p = pct(a, b), up = diff >= 0;
+    return `${up ? '▲' : '▼'} ${fmt(key, Math.abs(diff)).replace(/^\$/, '$')}${p === null ? '' : ` (${up ? '+' : '−'}${Math.abs(p).toFixed(1)}%)`}`;
+  };
+
+  function answerTotals(p, keys) {
+    const list = totals(p, keys);
+    if (!list.some(t => t.have)) return `<strong>No data for ${esc(p.label || rangeText(p))}</strong><br>There are no records for those days yet.`;
+    const days = daysBetween(p.start, p.end), all = combined(list);
+    const lines = list.map(t => `<div><b>${MEASURES[t.key].label}</b> ${fmt(t.key, t.value)}${coverage(t)}${days > 1 && t.have ? ` <small>· ${fmt(t.key, t.value / t.have)}/day</small>` : ''}</div>`).join('');
+    const total = all === null ? '' : `<br><strong>Total ${money(all)}</strong>${days > 1 ? ` <small>· about ${money(all / days)} a day</small>` : ''}`;
+    const notes = notesFor(keys, p.start);
+    return `<strong>${esc(p.label ? `${p.label} · ` : '')}${rangeText(p)}</strong>${lines}${total}${notes.length ? `<br><small>${notes.join(' · ')}</small>` : ''}`;
+  }
+
+  function answerCompare(a, b, keys) {
+    const ta = totals(a, keys), tb = totals(b, keys);
+    if (!ta.some(t => t.have) && !tb.some(t => t.have)) return '<strong>No data for either period.</strong>';
+    // Totals are shown. When the periods differ in length or one has missing days, the change is
+    // worked out per day so it stays like-for-like, and the per-day figures are shown under each total.
+    const perDay = daysBetween(a.start, a.end) !== daysBetween(b.start, b.end) || ta.some((t, i) => t.have !== tb[i].have);
+    const cell = (key, total, daily, cov) => `<td>${fmt(key, total)}${cov}${perDay && daily !== null ? `<small>${fmt(key, daily)}/day</small>` : ''}</td>`;
+    const daily = t => (t.have ? t.value / t.have : null);
+    let rows = ta.map((t, i) => {
+      const u = tb[i], key = t.key;
+      const change = perDay ? changeText(daily(t), daily(u), key) : changeText(t.value, u.value, key);
+      return `<tr><td>${MEASURES[key].label}</td>${cell(key, t.value, daily(t), coverage(t))}${cell(key, u.value, daily(u), coverage(u))}<td>${change}${perDay && change ? '<small>per day</small>' : ''}</td></tr>`;
+    }).join('');
+    const ca = combined(ta), cb = combined(tb);
+    if (ca !== null && cb !== null) {
+      const sumDaily = list => list.reduce((x, t) => x + (daily(t) || 0), 0), fa = sumDaily(ta), fb = sumDaily(tb);
+      const change = perDay ? changeText(fa, fb, 'electricity') : changeText(ca, cb, 'electricity');
+      rows += `<tr class="ask-total">${'<td>Total</td>'}${cell('electricity', ca, fa, '')}${cell('electricity', cb, fb, '')}<td>${change}${perDay && change ? '<small>per day</small>' : ''}</td></tr>`;
+    }
+    const notes = notesFor(keys, a.start < b.start ? a.start : b.start);
+    if (perDay) notes.unshift('change is per day, because the periods differ in length or have missing days');
+    return `<strong>${esc(a.label)} vs ${esc(b.label)}</strong><div class="ask-sub">${rangeText(a)}<br>vs ${rangeText(b)}</div>
+      <table class="ask-table"><thead><tr><th></th><th>${esc(a.label)}</th><th>${esc(b.label)}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>
+      ${notes.length ? `<small>${notes.join(' · ')}</small>` : ''}`;
+  }
+
+
+  function answerBreakdown(p, keys, unit) {
+    const groups = keys.map(key => grouped(p, key, unit));
+    const labels = groups[0].map(g => g.label);
+    if (labels.length > 400) return 'That would be a very long table. Try a longer step, for example “by month”.';
+    const showTotal = keys.length > 1 && keys.every(isCost);
+    const rows = labels.map((label, i) => {
+      const cells = groups.map((g, j) => `<td>${g[i].have ? fmt(keys[j], g[i].value) : '—'}${g[i].have && (g[i].have < g[i].days || g[i].partial) ? '<small>part</small>' : ''}</td>`).join('');
+      const total = showTotal ? `<td><b>${money(groups.reduce((s, g) => s + (g[i].have ? g[i].value : 0), 0))}</b></td>` : '';
+      return `<tr><td>${esc(label)}</td>${cells}${total}</tr>`;
+    }).join('');
+    const notes = notesFor(keys, p.start);
+    notes.unshift('“part” means only some days of that period are included or have data');
+    return `<strong>${esc(cap(MEASURES[keys[0]].unit === '$' && keys.length > 1 ? 'Cost' : keys.map(k => MEASURES[k].label).join(', ')))} by ${unit} · ${rangeText(p)}</strong>
+      <div class="ask-table-wrap"><table class="ask-table"><thead><tr><th>${cap(unit)}</th>${keys.map(k => `<th>${MEASURES[k].label}</th>`).join('')}${showTotal ? '<th>Total</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>
+      <small>${notes.join(' · ')}</small>`;
+  }
+
+  function answerRank(p, keys, unit, highest) {
+    // Rank by the combined cost when several services are asked about, else by the one measure.
+    const key = keys.length === 1 ? keys[0] : null;
+    let groups;
+    if (key) groups = grouped(p, key, unit);
+    else {
+      const each = keys.map(k => grouped(p, k, unit));
+      groups = each[0].map((g, i) => ({ ...g, partial: g.partial, value: each.reduce((s, e) => s + (e[i].have ? e[i].value : 0), 0), have: Math.min(...each.map(e => e[i].have)) }));
+    }
+    // Only compare complete periods, so a half-recorded month does not look cheap.
+    const complete = groups.filter(g => g.have === g.days && g.have > 0 && !g.partial);
+    const pool = complete.length >= 2 ? complete : groups.filter(g => g.have > 0);
+    if (!pool.length) return `<strong>No data for ${esc(p.label || rangeText(p))}.</strong>`;
+    pool.sort((x, y) => (highest ? y.value - x.value : x.value - y.value));
+    const f = v => (key ? fmt(key, v) : money(v)), what = key ? `${MEASURES[key].label.toLowerCase()}${isCost(key) ? ' cost' : ''}` : 'total cost';
+    const top = pool.slice(0, 5).map((g, i) => `<tr><td>${i + 1}</td><td>${esc(g.label)}</td><td>${f(g.value)}</td></tr>`).join('');
+    const avg = pool.reduce((s, g) => s + g.value, 0) / pool.length;
+    return `<strong>${highest ? 'Highest' : 'Lowest'} ${what} by ${unit} · ${rangeText(p)}</strong>
+      <div class="ask-sub">${esc(pool[0].label)}: <b>${f(pool[0].value)}</b>, against an average of ${f(avg)} across ${pool.length} ${unit}s${complete.length >= 2 && complete.length < groups.length ? ' (complete ones only)' : ''}.</div>
+      <table class="ask-table"><tbody>${top}</tbody></table>${notesFor(keys, p.start).length ? `<small>${notesFor(keys, p.start).join(' · ')}</small>` : ''}`;
+  }
+
+  // ---------- Understanding the question ----------
+  const HELP = `Try for example: “last 12 months vs the previous 12 months”, “most expensive month this year”,
+    “cost by month in 2025”, “how much solar did I generate last month”, “how much did solar save me this year”,
+    “water used this winter vs last winter”, “feed-in credit since March 2026” or “gas by quarter”.`;
+
+  /** The second period of a comparison, which may be relative to the first. */
+  function comparisonPeriod(text, first) {
+    const q = text.toLowerCase(), len = daysBetween(first.start, first.end);
+    if (/same (?:time|period|months?|days?) last year|a year (?:earlier|before|ago)|^\s*(?:the\s+)?(?:same\s+)?last year\s*$/.test(q) && !/\b20\d{2}\b/.test(q)) {
+      const start = shiftMonths(first.start, -12), end = shiftMonths(first.end, -12);
+      const label = /\b20\d{2}\b/.test(first.label) ? first.label.replace(/\b(20\d{2})\b/g, y => String(+y - 1)).replace(/\s*\(so far\)/, '') : `${first.label.replace(/\s*\(so far\)/, '')} a year earlier`;
+      return span(start, end, label);
+    }
+    if (/\b(previous|prior|preceding|before that|the one before)\b/.test(q) && !/\b20\d{2}\b/.test(q) && !/\b(this|last)\s+(summer|autumn|fall|winter|spring)\b/.test(q)) {
+      // Same length, ending the day before the first period starts. Whole months stay whole months.
+      const wholeMonths = first.start.endsWith('-01') && first.end === monthEnd(noon(first.end).getFullYear(), noon(first.end).getMonth());
+      if (wholeMonths) {
+        const months = (noon(first.end).getFullYear() - noon(first.start).getFullYear()) * 12 + noon(first.end).getMonth() - noon(first.start).getMonth() + 1;
+        const start = shiftMonths(first.start, -months);
+        return span(start, shift(first.start, -1), `Previous ${months === 1 ? 'month' : months + ' months'}`);
+      }
+      const end = shift(first.start, -1), named = first.label.match(/^(?:Last|Past)\s+(?:(\d+)\s+)?(day|week|fortnight|month|year)s?$/i);
+      if (named) {
+        const n = +(named[1] || 1), unit = named[2].toLowerCase();
+        const start = unit === 'month' ? shift(shiftMonths(end, -n), 1) : unit === 'year' ? shift(shiftMonths(end, -12 * n), 1) : shift(end, -len + 1);
+        return span(start, end, `Previous ${n === 1 ? unit : `${n} ${unit}s`}`);
+      }
+      return span(shift(end, -len + 1), end, `Previous ${len} days`);
+    }
+    const p = parsePeriod(text);
+    if (p && !p.error) return p;
+    return null;
+  }
+
+  async function answerQuestion(question) {
+    const answer = $('askAnswer'); answer.hidden = false;
+    const q = question.toLowerCase().trim();
+    if (!q) { answer.innerHTML = HELP; return; }
+    const keys = measuresFor(q);
+    const today = dayKey(), yesterday = shift(today, -1);
+
+    // Comparison: "A vs B", "A compared to B", "was A more than B"
+    const split = q.split(/\s+(?:compared?\s+(?:to|with)|vs\.?|versus|against|than)\s+/);
+    if (split.length >= 2) {
+      const first = parsePeriod(split[0]);
+      const second = first && !first.error ? comparisonPeriod(split.slice(1).join(' '), first) : null;
+      if (first && !first.error && second) {
+        answer.textContent = 'Working it out…';
+        await ensureRange(second.start < first.start ? second.start : first.start, first.end > second.end ? first.end : second.end);
+        answer.innerHTML = answerCompare(first, second, keys); return;
+      }
+    }
+
+    // Ranking: "most expensive month", "cheapest week this year", "biggest water day"
+    const rank = q.match(/\b(most expensive|priciest|highest|biggest|largest|most|worst|best|cheapest|lowest|least|smallest)\b/);
+    const unitMatch = q.match(UNIT_RE);
+    if (rank && unitMatch) {
+      const unit = unitOf(unitMatch[1]), highest = !/cheapest|lowest|least|smallest|best/.test(rank[1]);
+      const p = parsePeriod(q.replace(UNIT_RE, ' ')) || (unit === 'year' ? span('2019-01-01', yesterday, 'All years') : span(shift(shiftMonths(yesterday, -12), 1), yesterday, 'Last 12 months'));
+      if (p.error) { answer.textContent = p.error; return; }
+      answer.textContent = 'Working it out…';
+      await ensureRange(p.start, p.end);
+      answer.innerHTML = answerRank(p, keys, unit, highest); return;
+    }
+
+    // Breakdown: "by month", "each quarter", "monthly", "per week"
+    const breakdown = q.match(/\b(?:by|per|each|every|for each|broken down by|split by)\s+(day|week|month|quarter|year|season)s?\b|\b(daily|weekly|monthly|quarterly|yearly|annual|seasonal)\b(?!\s+(?:average|cost))/);
+    if (breakdown) {
+      const unit = unitOf(breakdown[1] || breakdown[2]);
+      const stripped = q.replace(breakdown[0], ' ');
+      const p = parsePeriod(stripped) || ({ day: span(shift(yesterday, -29), yesterday, 'Last 30 days'), week: span(shift(yesterday, -83), yesterday, 'Last 12 weeks'),
+        month: span(shift(shiftMonths(yesterday, -12), 1), yesterday, 'Last 12 months'), quarter: span(shift(shiftMonths(yesterday, -24), 1), yesterday, 'Last 2 years'),
+        season: span(shift(shiftMonths(yesterday, -24), 1), yesterday, 'Last 2 years'), year: span('2019-01-01', yesterday, 'All years') })[unit];
+      if (p.error) { answer.textContent = p.error; return; }
+      answer.textContent = 'Working it out…';
+      await ensureRange(p.start, p.end);
+      answer.innerHTML = answerBreakdown(p, keys, unit); return;
+    }
+
+    // A single period
+    const p = parsePeriod(q);
+    if (!p) { answer.innerHTML = `I couldn't find a date or period in that question.<br><small>${HELP}</small>`; return; }
+    if (p.error) { answer.textContent = p.error; return; }
+    if (p.end > today) p.end = today;
+    if (p.start > p.end) { answer.innerHTML = `<strong>${esc(p.label)}</strong><br>That period hasn't happened yet.`; return; }
+    answer.textContent = 'Working it out…';
+    await ensureRange(p.start, p.end);
+    answer.innerHTML = answerTotals(p, keys);
+  }
+
+  function start() {
+    $('askForm')?.addEventListener('submit', event => { event.preventDefault(); answerQuestion($('askInput').value.trim()); });
+  }
+  window.HomeInsightsAsk = { start, answerQuestion, parsePeriod, measuresFor };
+})();

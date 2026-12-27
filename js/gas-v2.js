@@ -164,5 +164,12 @@
     const row = archivedDailyRows().find(r => localKey(r.date) === dateString);
     return row ? row.cost : null;
   }
-  window.HomeInsightsGasV2 = { start, render, intervals, dailyCostFor, tariff: () => ({ ...settings }) };
+  /** Gas energy (MJ) for one day: the meter-reading interval covering it, else the archive. Null if unknown. */
+  function dailyMjFor(dateString) {
+    const first = gasReadings()[0]?.time, noon = new Date(`${dateString}T12:00:00`), last = gasReadings().at(-1)?.time;
+    if (first && noon >= first) { const span = last && noon <= last ? intervalAt(dateString) : null; return span ? span.dailyMj : null; }
+    const row = archivedDailyRows().find(r => localKey(r.date) === dateString);
+    return row ? row.mj : null;
+  }
+  window.HomeInsightsGasV2 = { start, render, intervals, dailyCostFor, dailyMjFor, tariff: () => ({ ...settings }) };
 })();
