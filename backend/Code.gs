@@ -244,6 +244,9 @@ function doGet(e){
     else if(action==='status')out={ok:true,shared:true,status:backendStatus_()};
     else if(action==='cockpit')out=cockpitStatus_();
     else if(action==='control')out=cockpitControl_(parsePayload_(e));
+    else if(action==='askLearned')out=askLearned_();
+    else if(action==='askClaude')out=askClaude_(parsePayload_(e));
+    else if(action==='askForget')out=askForget_(parsePayload_(e));
     else {const latest=latestSample_();out={ok:true,shared:true,serverTime:new Date().toISOString(),data:latest?samplePayload_(latest):{},today:readDaily_(dateKey_(new Date()))};}
     return json_(out,e&&e.parameter&&e.parameter.callback);
   }catch(err){return json_({ok:false,error:String(err&&err.message||err)},e&&e.parameter&&e.parameter.callback);}

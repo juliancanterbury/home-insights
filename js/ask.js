@@ -142,6 +142,8 @@
     importKwh: { label: 'Grid import', unit: 'kWh', day: (d, r) => num(r?.importKwh) },
     freeImportKwh: { label: 'Free-window import', unit: 'kWh', day: (d, r) => num(r?.freeImportKwh) },
     exportKwh: { label: 'Exported to grid', unit: 'kWh', day: (d, r) => num(r?.exportKwh) },
+    netImportKwh: { label: 'Net grid import', unit: 'kWh', note: 'grid import minus export; below zero means more was exported',
+      day: (d, r) => { const i = num(r?.importKwh), e = num(r?.exportKwh); return i === null || e === null ? null : i - e; } },
     solarKwh: { label: 'Solar generated', unit: 'kWh', day: (d, r) => num(r?.solarKwh) },
     batteryKwh: { label: 'Battery discharged', unit: 'kWh', day: (d, r) => num(r?.batteryDischargeKwh) },
     gasMJ: { label: 'Gas used', unit: 'MJ', day: (d, r) => num(gas()?.dailyMjFor(d)) ?? num(r?.gasMJ) },
@@ -171,6 +173,7 @@
     if (has(/\bbattery\b/) && has(/sav|worth|benefit|value/)) out.push('batterySaving'); else if (has(/\bbattery\b/)) out.push('batteryKwh');
     if (has(/\bfree\b/) && has(/sav|worth|value/)) out.push('freeSaving'); else if (has(/\bfree\b/)) out.push('freeImportKwh');
     if (has(/feed[- ]?in|\bearn|\bcredit/)) out.push('feedIn'); else if (has(/\bexport|fed back|send back|sent to the grid/)) out.push('exportKwh');
+    if (has(/\bnet\b/) && has(/\bimport|\bgrid\b|\bexport/)) return ['netImportKwh', 'importKwh', 'exportKwh'];
     if (has(/\bimport|from the grid|grid power|bought/)) out.push('importKwh');
     if (out.length) return out;
     const named = [['electricity', /electric|power|\bkwh\b/], ['gas', /\bgas\b|\bmj\b/], ['water', /\bwater\b|\blitres?\b/]].filter(([, re]) => has(re)).map(([k]) => k);
@@ -251,7 +254,7 @@
   const pct = (a, b) => (b ? (a / b - 1) * 100 : null);
   const changeText = (a, b, key) => {
     if (a === null || b === null) return '';
-    const diff = a - b, p = pct(a, b), up = diff >= 0;
+    const diff = a - b, p = b > 0 && a >= 0 ? pct(a, b) : null, up = diff >= 0;
     return `${up ? '▲' : '▼'} ${fmt(key, Math.abs(diff)).replace(/^\$/, '$')}${p === null ? '' : ` (${up ? '+' : '−'}${Math.abs(p).toFixed(1)}%)`}`;
   };
 
@@ -424,10 +427,44 @@
     “cost by month in 2025”, “how much solar did I generate last month”, “how much did solar save me this year”,
     “water used this winter vs last winter”, “feed-in credit since March 2026”, “gas by quarter” or “how much has gas dropped since the split system”.`;
 
+  /**
+   * Every word Ask's rules use, plus ordinary filler. A question with any other word is one the
+   * rules may misread (they would skip the word), so it goes to Claude instead of being guessed.
+   */
+  const KNOWN = new Set((`
+    a an the of in on at to for from by with and or so as is was were are be been being it its this that these those there
+    what whats which how much many did do does done has have had having get gets got we i my our us me you your can could would show tell give list let please
+    total totals overall altogether all whole full each every per between during across over within around about roughly
+    compare compared comparison comparing vs versus against than more less same different difference change changed changes
+    average avg mean typical up down far just only also again then now
+    today yesterday last past previous prior preceding this next ago earlier before after since until till through
+    day days daily week weeks weekly fortnight fortnights month months monthly quarter quarters quarterly year years yearly annual annually
+    season seasons seasonal summer summers autumn autumns fall winter winters spring springs time period periods so
+    january february march april may june july august september october november december
+    jan feb mar apr jun jul aug sep sept oct nov dec fy financial q st nd rd th
+    one two three four five six seven eight nine ten twelve
+    electricity electric power energy gas water solar battery batteries grid import imports imported importing net
+    export exports exported exporting feed fed back sent sending send bought buy feedin credit credits earn earned earnings
+    free window kwh mj litre litres liter liters l kw
+    cost costs costing spend spending spent pay paying paid bill bills money dollars expense expenses expensive cheaper cheap
+    save saved saving savings worth value benefit
+    use used using usage consume consumed consumption generate generated generation produce produced discharge discharged
+    house home household
+    most priciest highest high biggest big largest large worst best cheapest lowest low least smallest small top bottom
+    broken split
+    heat pump heatpump hot hws rinnai air con aircon reverse cycle mitsubishi ovo panels system install installed installing installation
+    went go put got getting added adding fitted switch switched switching reduce reduced reduction reductions drop dropped dropping
+    impact effect effects plus together combined
+  `).trim().split(/\s+/));
+  const unknownWords = q => [...new Set((q.toLowerCase().match(/[a-z]+/g) || []).filter(w => !KNOWN.has(w)))];
+
   /** The second period of a comparison, which may be relative to the first. */
   const WORD_NUMBERS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
   function comparisonPeriod(text, first) {
     const q = text.toLowerCase(), len = daysBetween(first.start, first.end);
+    // "this year compared to last": the bare "last" takes its unit from the first period.
+    const unit = first.label.match(/^This (week|month|quarter|year|summer|autumn|fall|winter|spring)\b/i);
+    if (unit && /^\s*(?:the\s+)?last(?:\s+one)?\s*[?.!]*\s*$/.test(q)) { const p = parsePeriod(`last ${unit[1].toLowerCase()}`); if (p && !p.error) return p; }
     const ago = q.match(/\b(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+years?\s+(?:ago|earlier|before|back|prior)\b/);
     if (ago && !/\b20\d{2}\b/.test(q) && (WORD_NUMBERS[ago[1]] || +ago[1]) > 1) {
       const n = WORD_NUMBERS[ago[1]] || +ago[1], base = first.label.replace(/\s*\(so far\)/, '');
@@ -460,10 +497,16 @@
     return null;
   }
 
-  async function answerQuestion(question) {
+  /**
+   * Answers with the site's own rules. Returns true once an answer is shown, or {unsure} without
+   * showing anything when the question has words or a shape the rules do not cover.
+   */
+  async function answerLocal(question) {
     const answer = $('askAnswer'); answer.hidden = false;
     const q = question.toLowerCase().trim();
-    if (!q) { answer.innerHTML = HELP; return; }
+    if (!q) { answer.innerHTML = HELP; return true; }
+    const unknown = unknownWords(q);
+    if (unknown.length) return { unsure: 'words', unknown };
     const keys = measuresFor(q);
     const today = dayKey(), yesterday = shift(today, -1);
 
@@ -475,7 +518,7 @@
       // The backend only holds recorder days (from Aug 2025); older days come from the archive already loaded.
       const from = shiftMonths(earliest, -12);
       await ensureRange(from < '2025-07-01' ? '2025-07-01' : from, yesterday);
-      answer.innerHTML = answerMilestones(found, q); return;
+      answer.innerHTML = answerMilestones(found, q); return true;
     }
 
     // Comparison: "A vs B", "A compared to B", "was A more than B"
@@ -488,20 +531,22 @@
       if (first && !first.error && second) {
         answer.textContent = 'Working it out…';
         await ensureRange(second.start < first.start ? second.start : first.start, first.end > second.end ? first.end : second.end);
-        answer.innerHTML = answerCompare(first, second, keys, /\bmoney|\bsav(?:e|ed|ing|ings)\b|\$|\bcost|\bspend|\bspent|\bcheaper|\bpaid\b/.test(q)); return;
+        answer.innerHTML = answerCompare(first, second, keys, /\bmoney|\bsav(?:e|ed|ing|ings)\b|\$|\bcost|\bspend|\bspent|\bcheaper|\bpaid\b/.test(q)); return true;
       }
+      return { unsure: 'compare' };
     }
 
     // Ranking: "most expensive month", "cheapest week this year", "biggest water day"
     const rank = q.match(/\b(most expensive|priciest|highest|biggest|largest|most|worst|best|cheapest|lowest|least|smallest)\b/);
     const unitMatch = q.match(UNIT_RE);
+    if (rank && !unitMatch) return { unsure: 'rank' };
     if (rank && unitMatch) {
       const unit = unitOf(unitMatch[1]), highest = !/cheapest|lowest|least|smallest|best/.test(rank[1]);
       const p = parsePeriod(q.replace(UNIT_RE, ' ')) || (unit === 'year' ? span('2019-01-01', yesterday, 'All years') : span(shift(shiftMonths(yesterday, -12), 1), yesterday, 'Last 12 months'));
-      if (p.error) { answer.textContent = p.error; return; }
+      if (p.error) { answer.textContent = p.error; return true; }
       answer.textContent = 'Working it out…';
       await ensureRange(p.start, p.end);
-      answer.innerHTML = answerRank(p, keys, unit, highest); return;
+      answer.innerHTML = answerRank(p, keys, unit, highest); return true;
     }
 
     // Breakdown: "by month", "each quarter", "monthly", "per week"
@@ -512,25 +557,121 @@
       const p = parsePeriod(stripped) || ({ day: span(shift(yesterday, -29), yesterday, 'Last 30 days'), week: span(shift(yesterday, -83), yesterday, 'Last 12 weeks'),
         month: span(shift(shiftMonths(yesterday, -12), 1), yesterday, 'Last 12 months'), quarter: span(shift(shiftMonths(yesterday, -24), 1), yesterday, 'Last 2 years'),
         season: span(shift(shiftMonths(yesterday, -24), 1), yesterday, 'Last 2 years'), year: span('2019-01-01', yesterday, 'All years') })[unit];
-      if (p.error) { answer.textContent = p.error; return; }
+      if (p.error) { answer.textContent = p.error; return true; }
       answer.textContent = 'Working it out…';
       await ensureRange(p.start, p.end);
-      answer.innerHTML = answerBreakdown(p, keys, unit); return;
+      answer.innerHTML = answerBreakdown(p, keys, unit); return true;
     }
 
     // A single period
     const p = parsePeriod(q);
-    if (!p) { answer.innerHTML = `I couldn't find a date or period in that question.<br><small>${HELP}</small>`; return; }
-    if (p.error) { answer.textContent = p.error; return; }
+    if (!p) return { unsure: 'period' };
+    if (p.error) { answer.textContent = p.error; return true; }
     if (p.end > today) p.end = today;
-    if (p.start > p.end) { answer.innerHTML = `<strong>${esc(p.label)}</strong><br>That period hasn't happened yet.`; return; }
+    if (p.start > p.end) { answer.innerHTML = `<strong>${esc(p.label)}</strong><br>That period hasn't happened yet.`; return true; }
     answer.textContent = 'Working it out…';
     await ensureRange(p.start, p.end);
     answer.innerHTML = answerTotals(p, keys);
+    return true;
+  }
+
+  // ---------- Learning from Claude ----------
+  // Questions the rules cannot read go to Claude through the backend (passphrase and daily cap there).
+  // Claude only rewrites the question into words the rules understand; the rewrite is saved, so
+  // the same question is answered for free next time. Claude never sees any figures.
+  const PASS_KEY = 'homeInsightsAskPass';
+  const normalise = q => String(q || '').toLowerCase().replace(/[^a-z0-9$]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const learned = new Map();
+  let claudeReady = false, learnedLoad = null, current = '';
+  function loadLearned() {
+    learnedLoad = learnedLoad || window.HomeInsightsApi.request(cfg.sharedApi, { action: 'askLearned' }).then(json => {
+      if (!json?.ok || !Array.isArray(json.learned)) return;
+      json.learned.forEach(r => learned.set(normalise(r.question), r));
+      claudeReady = !!json.claude;
+    }).catch(error => console.warn('Ask learned:', error));
+    return learnedLoad;
+  }
+  const footer = html => $('askAnswer').insertAdjacentHTML('beforeend', `<div class="ask-learned"><small>${html}</small></div>`);
+
+  async function useRewrite(question, r, how) {
+    const answer = $('askAnswer');
+    if (!r.answerable) {
+      answer.innerHTML = esc(r.reason || 'Ask cannot answer that.');
+      footer(`${how === 'claude' ? 'Checked with Claude' : 'Checked with Claude earlier'} · <a href="#" data-ask-forget>Wrong?</a>`);
+      return;
+    }
+    const result = await answerLocal(r.rewrite);
+    if (result !== true) {
+      // A rewrite the rules still cannot read is no use: forget it so it is not reused.
+      learned.delete(normalise(question));
+      if (how === 'claude') forget(question, true);
+      return notSure(question, {}, 'Claude suggested “' + r.rewrite + '”, but Ask could not work that out either.');
+    }
+    footer(`Read as “${esc(r.rewrite)}”${how === 'claude' ? ' (asked Claude)' : ''} · <a href="#" data-ask-forget>Wrong?</a>`);
+  }
+
+  function notSure(question, why, extra = '') {
+    const words = why?.unknown?.length ? ` by “${why.unknown.map(esc).join('”, “')}”` : '';
+    $('askAnswer').innerHTML = `I'm not sure what you mean${words}.${extra ? `<br><small>${esc(extra)}</small>` : ''}<br><small>${HELP}</small>`;
+  }
+
+  async function askClaude(question, why) {
+    const answer = $('askAnswer'), pass = localStorage.getItem(PASS_KEY);
+    if (!claudeReady) return notSure(question, why);
+    if (!pass) {
+      notSure(question, why);
+      answer.insertAdjacentHTML('afterbegin', '<button type="button" class="ask-claude-btn" data-ask-unlock>Ask Claude</button>');
+      return;
+    }
+    answer.textContent = 'Asking Claude how to read the question…';
+    let json;
+    try { json = await window.HomeInsightsApi.request(cfg.sharedApi, { action: 'askClaude', payload: JSON.stringify({ question, pass }) }); }
+    catch (error) { json = { ok: false, error: error.message }; }
+    if (!json?.ok) {
+      if (json?.badPass) localStorage.removeItem(PASS_KEY);
+      return notSure(question, why, json?.badPass ? 'That passphrase was not accepted.' : json?.limited ? `Claude has been asked ${json.limit} times today, the daily limit.` : (json?.error || 'Claude could not be reached.'));
+    }
+    const r = { question, answerable: !!json.answerable, rewrite: json.rewrite || '', reason: json.reason || '' };
+    learned.set(normalise(question), r);
+    return useRewrite(question, r, json.learned ? 'learned' : 'claude');
+  }
+
+  async function forget(question, quiet) {
+    learned.delete(normalise(question));
+    const pass = localStorage.getItem(PASS_KEY);
+    if (!pass) return;
+    try { await window.HomeInsightsApi.request(cfg.sharedApi, { action: 'askForget', payload: JSON.stringify({ question, pass }) }); }
+    catch (error) { console.warn('Ask forget:', error); }
+    if (!quiet) footer('Forgotten. Ask it again to have Claude read it afresh.');
+  }
+
+  async function answerQuestion(question) {
+    const answer = $('askAnswer'); answer.hidden = false;
+    current = question;
+    if (!normalise(question)) { answer.innerHTML = HELP; return; }
+    await loadLearned();
+    const saved = learned.get(normalise(question));
+    if (saved) return useRewrite(question, saved, 'learned');
+    const result = await answerLocal(question);
+    if (result !== true) return askClaude(question, result);
+    // The rules can be sure and still be wrong; offer Claude's reading instead.
+    if (claudeReady && localStorage.getItem(PASS_KEY)) footer('<a href="#" data-ask-claude>Not what you meant?</a>');
   }
 
   function start() {
     $('askForm')?.addEventListener('submit', event => { event.preventDefault(); answerQuestion($('askInput').value.trim()); });
+    $('askAnswer')?.addEventListener('click', event => {
+      const t = event.target.closest('[data-ask-forget],[data-ask-unlock],[data-ask-claude]');
+      if (!t) return;
+      event.preventDefault();
+      if (t.matches('[data-ask-forget]')) { t.closest('.ask-learned').remove(); forget(current); }
+      else if (t.matches('[data-ask-claude]')) askClaude(current, {});
+      else {
+        const pass = window.prompt('Passphrase for asking Claude (the ASK_PASSPHRASE set in the backend):');
+        if (pass) { localStorage.setItem(PASS_KEY, pass.trim()); askClaude(current, {}); }
+      }
+    });
+    loadLearned();
   }
   window.HomeInsightsAsk = { start, answerQuestion, parsePeriod, measuresFor };
 })();
