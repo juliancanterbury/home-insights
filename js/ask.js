@@ -331,9 +331,73 @@
   }
 
   // ---------- Understanding the question ----------
+  // ---------- House milestones ----------
+  // Words that name each milestone in cfg.milestones. "heat pump" alone means the hot water unit
+  // (the Cockpit calls it that); the split system is "split", "air con" or "reverse cycle".
+  const MILESTONE_WORDS = {
+    solar: /\bsolar (?:panels? )?(?:install|went in|was put in|fitted)|\b(?:install\w*|got|getting|added|adding|put in)\s+(?:the\s+)?solar\b/,
+    hws: /heat ?pump|hot water|\bhws\b|rinnai/,
+    battery: /\bbattery|\bbatteries|sigenergy/,
+    split: /\bsplit\b|air ?con|reverse cycle|mitsubishi/,
+    ovo: /\bovo\b/
+  };
+  const MILESTONE_NAMES = { solar: 'solar', hws: 'heat pump hot water', battery: 'the battery', split: 'the split system', ovo: 'switching to OVO' };
+  const milestones = () => (cfg.milestones || []).slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  function milestonesIn(q) {
+    if (!/\b(since|after|before|install|installing|installed|went in|got|put in|switch|switched|changed?|reduc|saved?|saving|drop|difference|impact|effect)/.test(q)) return [];
+    return milestones().filter(m => MILESTONE_WORDS[m.id] && MILESTONE_WORDS[m.id].test(q) && !(m.id === 'solar' && /\bsolar\s+(?:sav|generat)/.test(q)));
+  }
+  /** The same calendar day, moved back whole years until it falls before the milestone. */
+  const yearsBefore = (date, milestone) => { let d = date, n = 0; while (d >= milestone) { d = shiftMonths(d, -12); n++; } return d; };
+
+  function answerMilestones(found, q) {
+    const yesterday = shift(dayKey(), -1);
+    // The milestone's own words ("battery", "solar") name the change, not what to measure.
+    let keys = measuresFor(Object.values(MILESTONE_WORDS).reduce((text, re) => text.replace(new RegExp(re.source, 'g'), ' '), q));
+    // A question about one service shows its use as well as its cost.
+    keys = keys.flatMap(k => ({ gas: ['gasMJ', 'gas'], electricity: ['importKwh', 'electricity'], water: ['waterLitres', 'water'] })[k] || [k]);
+    const all = milestones(), segments = found.map(m => {
+      const next = found.length > 1 ? all.find(x => found.includes(x) && x.date > m.date) : null;
+      return { m, start: m.date, end: next ? shift(next.date, -1) : yesterday, until: next };
+    });
+    const html = segments.map(seg => {
+      if (seg.start > yesterday) return `<div class="ask-sub">${esc(seg.m.label)} on ${pretty(seg.m.date)}: no complete days since.</div>`;
+      // Each day after is paired with the same calendar day before the milestone, so seasons cancel out.
+      const compare = (key, label, keep = () => true) => {
+        let after = 0, before = 0, n = 0;
+        let years = 0;
+        datesIn(seg).filter(keep).forEach(date => {
+          // Baseline: the same date in each of the (up to) 3 years before the change, averaged, so
+          // one unusually mild or cold year does not decide the answer.
+          const first = yearsBefore(date, seg.m.date), bases = [first, shiftMonths(first, -12), shiftMonths(first, -24)]
+            .map(d => MEASURES[key].day(d, recordFor(d))).filter(v => v !== null);
+          const a = MEASURES[key].day(date, recordFor(date));
+          if (a === null || !bases.length) return;
+          after += a; before += bases.reduce((x, y) => x + y, 0) / bases.length; n++; years = Math.max(years, bases.length);
+        });
+        seg.years = Math.max(seg.years || 0, years);
+        if (!n) return `<tr><td>${label}</td><td colspan="3">no data to compare</td></tr>`;
+        return `<tr><td>${label}</td><td>${fmt(key, before / n)}<small>a day</small></td><td>${fmt(key, after / n)}<small>a day</small></td><td>${changeText(after / n, before / n, key)}<small>${MEASURES[key].unit === '$' ? `${after <= before ? 'saved' : 'extra'} ${money(Math.abs(before - after))} over ${n} days` : `${n} days compared`}</small></td></tr>`;
+      };
+      const summer = date => [11, 0, 1, 2].includes(noon(date).getMonth());
+      const rows = keys.map(key => compare(key, MEASURES[key].label)).join('')
+        // In summer there is almost no heating, so gas is hot water and cooking: that shows the hot water unit.
+        + (keys.includes('gasMJ') && datesIn(seg).filter(summer).length >= 60 ? compare('gasMJ', 'Gas used, Dec–Mar only<small>no heating: mostly hot water and cooking</small>', summer) : '');
+      const unrelated = seg.m.id === 'battery' || seg.m.id === 'solar' || seg.m.id === 'ovo';
+      const note = unrelated && keys.some(k => k === 'gas' || k === 'gasMJ') ? `<small>${cap(MILESTONE_NAMES[seg.m.id])} doesn't change gas use, so the gas change here comes from something else (weather, the hot water unit or the split system).</small>` : '';
+      return `<p class="eyebrow" style="margin:1rem 0 .2rem">${esc(seg.m.label)} · ${pretty(seg.m.date)}</p>
+        <div class="ask-sub">${rangeText(seg)}${seg.until ? ` (until ${esc(seg.until.label.toLowerCase())})` : ''}, against the same days in the ${seg.years > 1 ? `${seg.years} years` : 'year'} before</div>
+        <table class="ask-table"><thead><tr><th></th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
+    }).join('');
+    const notes = notesFor(keys, '0000');
+    notes.unshift('each day is compared with the same date in the years before the change, so seasons cancel out; weather still differs from year to year');
+    if (keys.some(k => k === 'gas' || k === 'gasMJ')) notes.push('gas before 28 May 2026 is from bills, averaged over each two-month bill');
+    return `<strong>Before and after ${found.map(m => MILESTONE_NAMES[m.id] || m.label).join(', then ')}</strong>${html}<small>${notes.join(' · ')}</small>`;
+  }
+
   const HELP = `Try for example: “last 12 months vs the previous 12 months”, “most expensive month this year”,
     “cost by month in 2025”, “how much solar did I generate last month”, “how much did solar save me this year”,
-    “water used this winter vs last winter”, “feed-in credit since March 2026” or “gas by quarter”.`;
+    “water used this winter vs last winter”, “feed-in credit since March 2026”, “gas by quarter” or “how much has gas dropped since the split system”.`;
 
   /** The second period of a comparison, which may be relative to the first. */
   function comparisonPeriod(text, first) {
@@ -370,6 +434,17 @@
     if (!q) { answer.innerHTML = HELP; return; }
     const keys = measuresFor(q);
     const today = dayKey(), yesterday = shift(today, -1);
+
+    // Before and after a change to the house: "since the split system went in"
+    const found = milestonesIn(q);
+    if (found.length) {
+      answer.textContent = 'Working it out…';
+      const earliest = yearsBefore(found[0].date, found[0].date);
+      // The backend only holds recorder days (from Aug 2025); older days come from the archive already loaded.
+      const from = shiftMonths(earliest, -12);
+      await ensureRange(from < '2025-07-01' ? '2025-07-01' : from, yesterday);
+      answer.innerHTML = answerMilestones(found, q); return;
+    }
 
     // Comparison: "A vs B", "A compared to B", "was A more than B"
     const split = q.split(/\s+(?:compared?\s+(?:to|with)|vs\.?|versus|against|than)\s+/);

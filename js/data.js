@@ -8,6 +8,14 @@ window.HOME_INSIGHTS_CONFIG = {
   feedInRate: 0.01,
   freeWindow: { start: 11, end: 14 },
   timezone: 'Australia/Melbourne',
+  // Changes to the house, used by Ask ("since the split system went in").
+  milestones: [
+    { id: 'solar', date: '2018-11-20', label: 'Solar installed' },
+    { id: 'hws', date: '2025-06-23', label: 'Heat pump hot water installed' },
+    { id: 'battery', date: '2025-08-06', label: 'Battery installed' },
+    { id: 'split', date: '2026-05-13', label: 'Split system installed' },
+    { id: 'ovo', date: '2026-05-27', label: 'Switched to OVO' }
+  ],
   // Yarra Valley Water, from the bill issued 18 Dec 2026.
   // Fixed: water supply 22.30 + sewerage 127.37 + waterways 32.91 + parks 23.25 for 1 Oct - 31 Dec (92 days).
   // Usage: water and sewer, step 1 (0-440 L/day averaged over the bill), per kL.
