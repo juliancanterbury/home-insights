@@ -74,11 +74,23 @@
     return `<section class="rates-section"><p class="eyebrow">Tariffs used for daily costs</p><div class="rates-grid three">${waterCard}${electricCard}${gasCard}</div></section>`;
   }
 
+  /** Itemised water bills: usage, effective price per kL and fixed charges per quarter. */
+  function waterHistoryHtml() {
+    const bills = (window.HOME_INSIGHTS_WATER_BILLS || []).filter(b => b.service && b.days).slice().reverse();
+    if (!bills.length) return '';
+    const rows = bills.map(b => {
+      const perDay = b.usageKl * 1000 / b.days, price = b.usage / b.usageKl, high = perDay > 440;
+      return `<tr class="${high ? 'rates-step2' : ''}"><td>${pretty(b.date)}</td><td>${b.days}</td><td>${b.usageKl.toLocaleString('en-AU', { maximumFractionDigits: 1 })} kL<small>${Math.round(perDay)} L/day${high ? ' · above 440' : ''}</small></td><td>$${price.toFixed(2)}</td><td>${money(b.usage)}</td><td>${money(b.service)}</td><td><b>${money(b.total)}</b></td></tr>`;
+    }).join('');
+    return `<section class="rates-section"><p class="eyebrow">Water bills · price history</p><div class="rates-card"><h2>What each quarter cost <small>Usage price is the bill's usage charges ÷ kL used. Quarters averaging above 440 L a day (highlighted) can have part of their usage charged at the higher step 2 price, which shows as a higher $/kL.</small></h2>
+      <div class="rates-table-wrap"><table class="rates-table"><thead><tr><th>Bill</th><th>Days</th><th>Used</th><th>Usage $/kL</th><th>Usage</th><th>Service</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table></div></div></section>`;
+  }
+
   function render() {
     if (!$('ratesCouncil')) return;
     $('ratesIntro').textContent = 'Fixed yearly and quarterly charges, and the prices Home Insights uses to cost each day. Council rates are not included in the daily household totals.';
     $('ratesCouncil').innerHTML = councilHtml();
-    $('ratesTariffs').innerHTML = tariffsHtml();
+    $('ratesTariffs').innerHTML = tariffsHtml() + waterHistoryHtml();
   }
 
   window.HomeInsightsRates = {

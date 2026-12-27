@@ -1,0 +1,10 @@
+{
+  "_comment": "Add this oauthScopes list to the shared backend project's appsscript.json (keep its other keys). Listing scopes stops Google asking for full Gmail access: mail is read-only.",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/script.external_request",
+    "https://www.googleapis.com/auth/script.scriptapp",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/gmail.readonly"
+  ]
+}

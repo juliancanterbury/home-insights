@@ -5,11 +5,16 @@
  * writes one row per bill to a "Bills" sheet in the shared spreadsheet. Safe to run again: bills
  * already in the sheet are skipped, so if a run stops at the time limit just run it again.
  *
+ * Gmail access is READ-ONLY: it uses the Gmail API service with the gmail.readonly permission,
+ * pinned in appsscript.json (see backend/appsscript.oauthScopes.json), so it cannot send, change
+ * or delete mail.
+ *
  * Setup (once), in the shared backend Apps Script project:
  *   1. Add this file (File + > Script, name it BillsFromGmail).
- *   2. Services (+, left sidebar) > Drive API > Add. It is used to turn each PDF into text.
- *   3. Run extractBillsFromGmail and approve the Gmail and Drive permissions.
- *   4. Run printWaterBillsForSite and copy the log output to Claude to update the site's
+ *   2. Services (+, left sidebar): add Drive API (turns each PDF into text) and Gmail API.
+ *   3. Add the "oauthScopes" list to appsscript.json (Project Settings > Show "appsscript.json").
+ *   4. Run extractBillsFromGmail and approve the permissions.
+ *   5. Run printWaterBillsForSite and copy the log output to Claude to update the site's
  *      bill history. The "Bills" sheet also keeps every figure with a link to its PDF.
  *
  * Nothing here is sent anywhere outside your own Google account.
@@ -44,34 +49,35 @@ function extractBillsFromGmail() {
 
   sources: for (const source of BILL_SOURCES) {
     const sub = driveFolder_(source.name, folder);
-    for (let start = 0; ; start += 50) {
-      const threads = GmailApp.search(source.query, start, 50);
-      if (!threads.length) break;
-      for (const thread of threads) {
-        for (const message of thread.getMessages()) {
-          for (const pdf of message.getAttachments().filter(isPdf_)) {
-            if (Date.now() - started > BILL_RUN_LIMIT_MS) { stoppedEarly = true; break sources; }
-            const key = `${message.getId()}|${pdf.getName()}`;
-            if (seen.has(key)) { skipped++; continue; }
-            try {
-              const file = savePdf_(sub, message, pdf);
-              const text = pdfText_(file);
-              const fields = source.parse(text) || {};
-              const row = Object.assign({
-                source: source.key, emailDate: billDateKey_(message.getDate()), subject: message.getSubject(),
-                file: file.getName(), fileUrl: file.getUrl(), messageId: key,
-                parsed: fields.total && (fields.usageCharges || fields.details) ? 'yes' : 'check PDF'
-              }, fields);
-              if (row.details && typeof row.details !== 'string') row.details = JSON.stringify(row.details);
-              sheet.appendRow(BILL_HEADERS.map(h => row[h] === undefined ? '' : row[h]));
-              seen.add(key); added++;
-            } catch (error) {
-              failed++; Logger.log(`Could not read "${pdf.getName()}" from ${message.getDate()}: ${error.message}`);
-            }
+    let pageToken;
+    do {
+      const page = Gmail.Users.Messages.list('me', { q: source.query, maxResults: 100, pageToken });
+      pageToken = page.nextPageToken;
+      for (const { id } of page.messages || []) {
+        if (Date.now() - started > BILL_RUN_LIMIT_MS) { stoppedEarly = true; break sources; }
+        const parts = pdfParts_(id);
+        if (parts.every(part => seen.has(`${id}|${part.filename}`))) { skipped += parts.length; continue; }
+        const message = gmailMessage_(id);
+        for (const part of parts) {
+          const key = `${id}|${part.filename}`;
+          if (seen.has(key)) { skipped++; continue; }
+          try {
+            const file = savePdf_(sub, message.date, part.filename, attachmentBlob_(id, part));
+            const fields = source.parse(pdfText_(file)) || {};
+            const row = Object.assign({
+              source: source.key, emailDate: billDateKey_(message.date), subject: message.subject,
+              file: file.getName(), fileUrl: file.getUrl(), messageId: key,
+              parsed: fields.total && (fields.usageCharges || fields.details) ? 'yes' : 'check PDF'
+            }, fields);
+            if (row.details && typeof row.details !== 'string') row.details = JSON.stringify(row.details);
+            sheet.appendRow(BILL_HEADERS.map(h => row[h] === undefined ? '' : row[h]));
+            seen.add(key); added++;
+          } catch (error) {
+            failed++; Logger.log(`Could not read "${part.filename}" from ${message.date}: ${error.message}`);
           }
         }
       }
-    }
+    } while (pageToken);
   }
   sortBills_(sheet);
   Logger.log(`Bills: ${added} added, ${skipped} already in the sheet, ${failed} failed.` +
@@ -80,7 +86,10 @@ function extractBillsFromGmail() {
 
 /** Logs water bills in the format the site's bill history uses. Copy the output to Claude. */
 function printWaterBillsForSite() {
-  const rows = readBills_().filter(r => r.source === 'water' && r.total);
+  // The same bill can arrive twice (e.g. a reminder): keep one per issue date and total.
+  const unique = new Map();
+  readBills_().filter(r => r.source === 'water' && r.total).forEach(r => unique.set(`${r.issueDate}|${r.total}`, r));
+  const rows = [...unique.values()];
   const lines = rows.map(r => `['${r.periodEnd || r.issueDate}',${Number(r.total).toFixed(2)}]` +
     `  // issued ${r.issueDate}; usage ${r.usageKl || '?'} kL = $${r.usageCharges || '?'}; ` +
     `service: supply ${r.waterSupply || '?'}, sewerage ${r.sewerage || '?'}, waterways ${r.waterways || '?'}, parks ${r.parks || '?'}`);
@@ -197,17 +206,38 @@ function driveFolder_(name, parent) {
   return found.hasNext() ? found.next() : (parent ? parent.createFolder(name) : DriveApp.createFolder(name));
 }
 
-function isPdf_(attachment) {
-  return attachment.getContentType() === 'application/pdf' || /\.pdf$/i.test(attachment.getName());
+/** PDF attachment parts of a message (read-only Gmail API). */
+function pdfParts_(id) {
+  const message = Gmail.Users.Messages.get('me', id, { format: 'full' }), out = [];
+  const walk = part => {
+    if (!part) return;
+    if (part.filename && part.body && part.body.attachmentId &&
+        (part.mimeType === 'application/pdf' || /\.pdf$/i.test(part.filename))) out.push(part);
+    (part.parts || []).forEach(walk);
+  };
+  walk(message.payload);
+  return out;
 }
 
-function savePdf_(folder, message, attachment) {
-  const name = `${billDateKey_(message.getDate())} ${attachment.getName()}`;
+function gmailMessage_(id) {
+  const message = Gmail.Users.Messages.get('me', id, { format: 'metadata', metadataHeaders: ['Subject'] });
+  const subject = ((message.payload && message.payload.headers) || []).find(h => /^subject$/i.test(h.name));
+  return { date: new Date(Number(message.internalDate)), subject: subject ? subject.value : '' };
+}
+
+function attachmentBlob_(id, part) {
+  const data = Gmail.Users.Messages.Attachments.get('me', id, part.body.attachmentId).data;
+  const bytes = typeof data === 'string' ? Utilities.base64DecodeWebSafe(data) : data;
+  return Utilities.newBlob(bytes, 'application/pdf', part.filename);
+}
+
+function savePdf_(folder, date, filename, blob) {
+  const name = `${billDateKey_(date)} ${filename}`;
   const existing = folder.getFilesByName(name);
-  return existing.hasNext() ? existing.next() : folder.createFile(attachment.copyBlob().setName(name));
+  return existing.hasNext() ? existing.next() : folder.createFile(blob.setName(name));
 }
 
-/** PDF text via a temporary Google Doc conversion (needs the Drive API service). */
+/** PDF text via a temporary Google Doc conversion, exported as text (needs the Drive API service). */
 function pdfText_(file) {
   const blob = file.getBlob();
   let doc;
@@ -216,7 +246,13 @@ function pdfText_(file) {
   } else { // Drive API v2
     doc = Drive.Files.insert({ title: `tmp ${file.getName()}`, mimeType: 'application/vnd.google-apps.document' }, blob, { ocr: true });
   }
-  try { return DocumentApp.openById(doc.id).getBody().getText(); }
+  // Export the temporary doc as plain text through Drive (no Google Docs permission needed).
+  try {
+    const response = UrlFetchApp.fetch(`https://www.googleapis.com/drive/v3/files/${doc.id}/export?mimeType=text/plain`,
+      { headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` }, muteHttpExceptions: true });
+    if (response.getResponseCode() !== 200) throw new Error(`Drive export failed (HTTP ${response.getResponseCode()})`);
+    return response.getContentText();
+  }
   finally { DriveApp.getFileById(doc.id).setTrashed(true); }
 }
 
