@@ -54,6 +54,7 @@
         : shift(yesterday, -(n * ({ day: 1, week: 7, fortnight: 14 })[unit]) + 1);
       return span(start, yesterday, `Last ${n} ${unit}${n === 1 ? '' : 's'}`);
     }
+    if (/\b(?:over|during|in|for|across) the (?:whole |full |past |last )?year\b(?!\s+(?:before|ago|earlier))|\bthis past year\b/.test(q) && !/\b20\d{2}\b/.test(q)) return span(shift(shiftMonths(yesterday, -12), 1), yesterday, 'Last 12 months');
     if ((m = q.match(/\bpast\s+(week|fortnight|month|year)\b|\b(?:last|past)\s+(fortnight)\b/))) {
       const unit = m[1] || m[2];
       const start = unit === 'month' ? shift(shiftMonths(yesterday, -1), 1) : unit === 'year' ? shift(shiftMonths(yesterday, -12), 1) : shift(yesterday, -({ week: 7, fortnight: 14 })[unit] + 1);
@@ -264,7 +265,7 @@
     return `<strong>${esc(p.label ? `${p.label} · ` : '')}${rangeText(p)}</strong>${lines}${total}${notes.length ? `<br><small>${notes.join(' · ')}</small>` : ''}`;
   }
 
-  function answerCompare(a, b, keys) {
+  function answerCompare(a, b, keys, moneyQ = false) {
     const ta = totals(a, keys), tb = totals(b, keys);
     if (!ta.some(t => t.have) && !tb.some(t => t.have)) return '<strong>No data for either period.</strong>';
     // Totals are shown. When the periods differ in length or one has missing days, the change is
@@ -285,7 +286,16 @@
     }
     const notes = notesFor(keys, a.start < b.start ? a.start : b.start);
     if (perDay) notes.unshift('change is per day, because the periods differ in length or have missing days');
-    return `<strong>${esc(a.label)} vs ${esc(b.label)}</strong><div class="ask-sub">${rangeText(a)}<br>vs ${rangeText(b)}</div>
+    // "in the last 12 months compared with the same 12 months, 2 years earlier" / "in 2026 compared with 2024"
+    const name = (p, pre = '') => { const l = p.label.replace(/\s*\(so far\)/, ''); const lower = /^(Last|Previous|Same|This|Past)\b/.test(l) ? `the ${l.charAt(0).toLowerCase()}${l.slice(1)}` : l; return esc(pre ? `${pre} ${lower}` : lower); };
+    let headline = '';
+    if (moneyQ && ca !== null && cb !== null) {
+      // With missing days, the gap is worked out per day and scaled to the period, like the Change column.
+      const daily = list => list.reduce((x, t) => x + (t.have ? t.value / t.have : 0), 0), days = daysBetween(a.start, a.end);
+      const base = perDay ? daily(tb) * days : cb, diff = perDay ? (daily(tb) - daily(ta)) * days : cb - ca, sameish = Math.abs(diff) < 0.5;
+      headline = `<div class="ask-sub" style="font-size:1.05rem;color:inherit"><b>${sameish ? 'About the same' : diff > 0 ? `Saved ${money(diff)}` : `Spent ${money(-diff)} more`}</b>${sameish ? '' : ` (${Math.abs(diff / base * 100).toFixed(0)}%)`} ${name(a, 'in')} compared with ${name(b)}${perDay ? ', allowing for missing days' : ''}.</div>`;
+    }
+    return `<strong>${esc(a.label)} vs ${esc(b.label)}</strong>${headline}<div class="ask-sub">${rangeText(a)}<br>vs ${rangeText(b)}</div>
       <table class="ask-table"><thead><tr><th></th><th>${esc(a.label)}</th><th>${esc(b.label)}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>
       ${notes.length ? `<small>${notes.join(' · ')}</small>` : ''}`;
   }
@@ -415,8 +425,15 @@
     “water used this winter vs last winter”, “feed-in credit since March 2026”, “gas by quarter” or “how much has gas dropped since the split system”.`;
 
   /** The second period of a comparison, which may be relative to the first. */
+  const WORD_NUMBERS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
   function comparisonPeriod(text, first) {
     const q = text.toLowerCase(), len = daysBetween(first.start, first.end);
+    const ago = q.match(/\b(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+years?\s+(?:ago|earlier|before|back|prior)\b/);
+    if (ago && !/\b20\d{2}\b/.test(q) && (WORD_NUMBERS[ago[1]] || +ago[1]) > 1) {
+      const n = WORD_NUMBERS[ago[1]] || +ago[1], base = first.label.replace(/\s*\(so far\)/, '');
+      const label = /\b20\d{2}\b/.test(base) ? base.replace(/\b(20\d{2})\b/g, y => String(+y - n)) : `Same ${/^Last 12 months$/.test(base) ? '12 months' : base.toLowerCase()}, ${n} years earlier`;
+      return span(shiftMonths(first.start, -12 * n), shiftMonths(first.end, -12 * n), label);
+    }
     if (/same (?:time|period|months?|days?) last year|a year (?:earlier|before|ago)|^\s*(?:the\s+)?(?:same\s+)?last year\s*$/.test(q) && !/\b20\d{2}\b/.test(q)) {
       const start = shiftMonths(first.start, -12), end = shiftMonths(first.end, -12);
       const label = /\b20\d{2}\b/.test(first.label) ? first.label.replace(/\b(20\d{2})\b/g, y => String(+y - 1)).replace(/\s*\(so far\)/, '') : `${first.label.replace(/\s*\(so far\)/, '')} a year earlier`;
@@ -465,11 +482,13 @@
     const split = q.split(/\s+(?:compared?\s+(?:to|with)|vs\.?|versus|against|than)\s+/);
     if (split.length >= 2) {
       const first = parsePeriod(split[0]);
+      // A period still running ("2026") is compared up to yesterday; the other is compared per day.
+      if (first && !first.error && first.end > yesterday && first.start <= yesterday) { first.end = yesterday; first.label = `${first.label} (so far)`; }
       const second = first && !first.error ? comparisonPeriod(split.slice(1).join(' '), first) : null;
       if (first && !first.error && second) {
         answer.textContent = 'Working it out…';
         await ensureRange(second.start < first.start ? second.start : first.start, first.end > second.end ? first.end : second.end);
-        answer.innerHTML = answerCompare(first, second, keys); return;
+        answer.innerHTML = answerCompare(first, second, keys, /\bmoney|\bsav(?:e|ed|ing|ings)\b|\$|\bcost|\bspend|\bspent|\bcheaper|\bpaid\b/.test(q)); return;
       }
     }
 

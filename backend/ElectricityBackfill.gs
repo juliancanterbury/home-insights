@@ -13,7 +13,7 @@
  * Only rows from the live recorder (or no row at all) are replaced, and only when Home Assistant has
  * more of the day than the sheet. Today is never touched. Safe to run more than once.
  */
-const BACKFILL_DAYS = 45;
+const BACKFILL_DAYS = 90;
 const BACKFILL_ROLES = ['solar', 'house', 'batteryPower', 'gridImport', 'gridExport'];
 const RAW_HISTORY_DAYS = 9;
 
