@@ -354,28 +354,36 @@
     const yesterday = shift(dayKey(), -1);
     // The milestone's own words ("battery", "solar") name the change, not what to measure.
     let keys = measuresFor(Object.values(MILESTONE_WORDS).reduce((text, re) => text.replace(new RegExp(re.source, 'g'), ' '), q));
+    // "How much money has X plus Y saved": costs only, water only if asked, and one combined total.
+    const moneyQ = /\bmoney|\bsav(?:e|ed|ing|ings)\b|\$|\bcost|\bspend|\bspent|\bcheaper|\bworth|\bpaid\b/.test(q);
+    const combinedQ = found.length > 1 && (moneyQ || /\bplus\b|\band\b|\btogether|\bcombined|\ball\b|\btotal/.test(q));
+    if (moneyQ && keys.every(isCost)) keys = keys.filter(k => k !== 'water' || /\bwater\b/.test(q));
     // A question about one service shows its use as well as its cost.
-    keys = keys.flatMap(k => ({ gas: ['gasMJ', 'gas'], electricity: ['importKwh', 'electricity'], water: ['waterLitres', 'water'] })[k] || [k]);
+    if (!(moneyQ && keys.every(isCost))) keys = keys.flatMap(k => ({ gas: ['gasMJ', 'gas'], electricity: ['importKwh', 'electricity'], water: ['waterLitres', 'water'] })[k] || [k]);
     const all = milestones(), segments = found.map(m => {
       const next = found.length > 1 ? all.find(x => found.includes(x) && x.date > m.date) : null;
-      return { m, start: m.date, end: next ? shift(next.date, -1) : yesterday, until: next };
+      // Combined: every period is measured against the years before the first change, so the
+      // periods add up without counting an earlier change's saving twice.
+      return { m, start: m.date, end: next ? shift(next.date, -1) : yesterday, until: next, baseFrom: combinedQ ? found[0].date : m.date, results: {} };
     });
+    const everyDay = () => true;
     const html = segments.map(seg => {
       if (seg.start > yesterday) return `<div class="ask-sub">${esc(seg.m.label)} on ${pretty(seg.m.date)}: no complete days since.</div>`;
       // Each day after is paired with the same calendar day before the milestone, so seasons cancel out.
-      const compare = (key, label, keep = () => true) => {
+      const compare = (key, label, keep = everyDay) => {
         let after = 0, before = 0, n = 0;
         let years = 0;
         datesIn(seg).filter(keep).forEach(date => {
           // Baseline: the same date in each of the (up to) 3 years before the change, averaged, so
           // one unusually mild or cold year does not decide the answer.
-          const first = yearsBefore(date, seg.m.date), bases = [first, shiftMonths(first, -12), shiftMonths(first, -24)]
+          const first = yearsBefore(date, seg.baseFrom), bases = [first, shiftMonths(first, -12), shiftMonths(first, -24)]
             .map(d => MEASURES[key].day(d, recordFor(d))).filter(v => v !== null);
           const a = MEASURES[key].day(date, recordFor(date));
           if (a === null || !bases.length) return;
           after += a; before += bases.reduce((x, y) => x + y, 0) / bases.length; n++; years = Math.max(years, bases.length);
         });
         seg.years = Math.max(seg.years || 0, years);
+        if (keep === everyDay) seg.results[key] = { before, after, n };
         if (!n) return `<tr><td>${label}</td><td colspan="3">no data to compare</td></tr>`;
         return `<tr><td>${label}</td><td>${fmt(key, before / n)}<small>a day</small></td><td>${fmt(key, after / n)}<small>a day</small></td><td>${changeText(after / n, before / n, key)}<small>${MEASURES[key].unit === '$' ? `${after <= before ? 'saved' : 'extra'} ${money(Math.abs(before - after))} over ${n} days` : `${n} days compared`}</small></td></tr>`;
       };
@@ -386,13 +394,20 @@
       const unrelated = seg.m.id === 'battery' || seg.m.id === 'solar' || seg.m.id === 'ovo';
       const note = unrelated && keys.some(k => k === 'gas' || k === 'gasMJ') ? `<small>${cap(MILESTONE_NAMES[seg.m.id])} doesn't change gas use, so the gas change here comes from something else (weather, the hot water unit or the split system).</small>` : '';
       return `<p class="eyebrow" style="margin:1rem 0 .2rem">${esc(seg.m.label)} · ${pretty(seg.m.date)}</p>
-        <div class="ask-sub">${rangeText(seg)}${seg.until ? ` (until ${esc(seg.until.label.toLowerCase())})` : ''}, against the same days in the ${seg.years > 1 ? `${seg.years} years` : 'year'} before</div>
+        <div class="ask-sub">${rangeText(seg)}${seg.until ? ` (until ${esc(seg.until.label.toLowerCase())})` : ''}, against the same days in the ${seg.years > 1 ? `${seg.years} years` : 'year'} before ${seg.baseFrom === seg.m.date ? 'it' : esc(MILESTONE_NAMES[found[0].id])}</div>
         <table class="ask-table"><thead><tr><th></th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
     }).join('');
+    let total = '';
+    if (combinedQ) {
+      const costKeys = keys.filter(isCost), sumKey = k => segments.reduce((x, seg) => x + (seg.results[k] ? seg.results[k].before - seg.results[k].after : 0), 0);
+      const saved = costKeys.reduce((x, k) => x + sumKey(k), 0);
+      if (costKeys.length) total = `<div class="ask-sub" style="font-size:1.05rem;color:inherit;margin-top:.6rem"><b>${saved >= 0 ? 'Saved about' : 'Cost about'} ${money(Math.abs(saved))}</b> since ${pretty(found[0].date)}, against the same days before ${esc(MILESTONE_NAMES[found[0].id])}${costKeys.length > 1 ? `: ${costKeys.map(k => `${MEASURES[k].label.toLowerCase()} ${sumKey(k) >= 0 ? '' : '−'}${money(Math.abs(sumKey(k)))}`).join(', ')}` : ''}.</div>`;
+    }
     const notes = notesFor(keys, '0000');
+    if (moneyQ) notes.unshift('both sides are priced at today\'s tariffs, so this is the saving from using less, not from price changes');
     notes.unshift('each day is compared with the same date in the years before the change, so seasons cancel out; weather still differs from year to year');
     if (keys.some(k => k === 'gas' || k === 'gasMJ')) notes.push('gas before 28 May 2026 is from bills, averaged over each two-month bill');
-    return `<strong>Before and after ${found.map(m => MILESTONE_NAMES[m.id] || m.label).join(', then ')}</strong>${html}<small>${notes.join(' · ')}</small>`;
+    return `<strong>Before and after ${found.map(m => MILESTONE_NAMES[m.id] || m.label).join(', then ')}</strong>${total}${html}<small>${notes.join(' · ')}</small>`;
   }
 
   const HELP = `Try for example: “last 12 months vs the previous 12 months”, “most expensive month this year”,
